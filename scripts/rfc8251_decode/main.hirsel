@@ -1,0 +1,89 @@
+fn zero_bytes(size: u64) -> Bytes {
+    let mut b: Bytes = list.with_capacity(size)
+    list.fill(mut b, size, 0)
+    b
+}
+
+fn decode_stream(f: Foreign[opus_native.Opus], bits: Bytes, channels: opus_native.Channels) ->
+    Result[Bytes, opus_native.Error] {
+    let ch: u64 = match channels {
+        Mono => 1,
+        Stereo => 2,
+    }
+    let stride = ch * 2
+    let mut dec = opus_native.decoder(f, channels)?
+    let mut pcm = zero_bytes(5760 * stride)
+    let mut out: Bytes = list.new()
+    let mut at = 0u64
+    let total = list.len(bits)
+    while at < total {
+        if at + 8 > total {
+            fail("truncated RFC 8251 packet header")
+        }
+        let len_u32: u32 = list.word_be(bits, at)
+        let pkt_len: u64 = int.widen(len_u32)
+        let end = at + 8 + pkt_len
+        if end > total {
+            fail("truncated RFC 8251 packet payload")
+        }
+        let samples = opus_native.decode_view(mut dec, Some(list.slice(bits, at + 8, end)),
+            mut pcm)?
+        list.append(mut out, list.slice(pcm, 0, samples * stride))
+        at = end
+    }
+    Ok(take out)
+}
+
+fn pad2(n: u64) -> String {
+    let mut s: String = string.with_capacity(2)
+    if n < 10 {
+        string.push(mut s, "0")
+    }
+    string.push_u64(mut s, n)
+    s
+}
+
+pub fn main(f: Foreign[opus_native.Opus], d: Dir, out: Stdout) -> Result[(), String] waits {
+    for n in 1u64 .. 13 {
+        let num = pad2(n)
+        let mut bit_name: String = string.with_capacity(20)
+        string.push(mut bit_name, "testvector")
+        string.push(mut bit_name, num)
+        string.push(mut bit_name, ".bit")
+        let mut bits: Bytes = list.new()
+        match std.file.read(d, mut bits, bit_name) {
+            Ok(()) => {},
+            Error(_) => return Error("failed to read RFC 8251 bitstream"),
+        }
+        let stereo_pcm = match decode_stream(f, bits, Stereo) {
+            Ok(take b) => take b,
+            Error(_) => return Error("stereo decode failed"),
+        }
+        let mut s_name: String = string.with_capacity(32)
+        string.push(mut s_name, "decoded_")
+        string.push(mut s_name, num)
+        string.push(mut s_name, "_stereo.pcm")
+        match std.file.write(d, s_name, stereo_pcm) {
+            Ok(()) => {},
+            Error(_) => return Error("failed to write stereo pcm"),
+        }
+        let mono_pcm = match decode_stream(f, bits, Mono) {
+            Ok(take b) => take b,
+            Error(_) => return Error("mono decode failed"),
+        }
+        let mut m_name: String = string.with_capacity(32)
+        string.push(mut m_name, "decoded_")
+        string.push(mut m_name, num)
+        string.push(mut m_name, "_mono.pcm")
+        match std.file.write(d, m_name, mono_pcm) {
+            Ok(()) => {},
+            Error(_) => return Error("failed to write mono pcm"),
+        }
+        let mut msg: String = string.with_capacity(32)
+        string.push(mut msg, "decoded testvector")
+        string.push(mut msg, num)
+        string.push(mut msg, "\n")
+        let _ = stdout.write(out, msg)
+    }
+    Ok(())
+}

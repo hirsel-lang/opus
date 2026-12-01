@@ -1,0 +1,248 @@
+#include "native.h"
+
+#include <limits.h>
+#include <opus.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+HIRSEL_ABI_TEXT
+
+#define HOPUS_SAMPLE_RATE 48000
+#define HOPUS_MAX_SINGLE_FRAME_SAMPLES 2880u
+#define HOPUS_MAX_DECODE_SAMPLES 5760u
+
+static void write_i32_le(uint8_t *out, uint64_t len, int32_t value)
+{
+    if (len < 4) return;
+    uint32_t bits = (uint32_t)value;
+    out[0] = (uint8_t)(bits & 0xffu);
+    out[1] = (uint8_t)((bits >> 8) & 0xffu);
+    out[2] = (uint8_t)((bits >> 16) & 0xffu);
+    out[3] = (uint8_t)((bits >> 24) & 0xffu);
+}
+
+static int valid_single_frame_samples(uint32_t samples)
+{
+    return samples == 120u || samples == 240u || samples == 480u ||
+           samples == 960u || samples == 1920u || samples == 2880u;
+}
+
+void *hopus_encoder_create(int32_t channels, uint8_t *err_ptr, uint64_t err_len)
+{
+    int err = OPUS_BAD_ARG;
+    if (channels != 1 && channels != 2) {
+        write_i32_le(err_ptr, err_len, OPUS_BAD_ARG);
+        return NULL;
+    }
+    OpusEncoder *enc = opus_encoder_create(HOPUS_SAMPLE_RATE, (int)channels,
+                                           OPUS_APPLICATION_VOIP, &err);
+    if (!enc) {
+        write_i32_le(err_ptr, err_len, err < 0 ? err : OPUS_ALLOC_FAIL);
+        return NULL;
+    }
+    write_i32_le(err_ptr, err_len, OPUS_OK);
+    return enc;
+}
+
+void hopus_encoder_destroy(void *enc)
+{
+    opus_encoder_destroy((OpusEncoder *)enc);
+}
+
+void *hopus_decoder_create(int32_t channels, uint8_t *err_ptr, uint64_t err_len)
+{
+    int err = OPUS_BAD_ARG;
+    if (channels != 1 && channels != 2) {
+        write_i32_le(err_ptr, err_len, OPUS_BAD_ARG);
+        return NULL;
+    }
+    OpusDecoder *dec = opus_decoder_create(HOPUS_SAMPLE_RATE, (int)channels, &err);
+    if (!dec) {
+        write_i32_le(err_ptr, err_len, err < 0 ? err : OPUS_ALLOC_FAIL);
+        return NULL;
+    }
+    write_i32_le(err_ptr, err_len, OPUS_OK);
+    return dec;
+}
+
+void hopus_decoder_destroy(void *dec)
+{
+    opus_decoder_destroy((OpusDecoder *)dec);
+}
+
+int32_t hopus_encode_i16(void *enc, uint32_t channels, uint32_t frame_samples,
+                         const uint8_t *pcm_ptr, uint64_t pcm_len,
+                         uint8_t *out_ptr, uint64_t out_len)
+{
+    if ((channels != 1u && channels != 2u) || !valid_single_frame_samples(frame_samples))
+        return OPUS_BAD_ARG;
+    uint64_t expected_bytes = (uint64_t)frame_samples * channels * sizeof(opus_int16);
+    if (pcm_len != expected_bytes)
+        return OPUS_BAD_ARG;
+    if (out_len == 0)
+        return OPUS_BUFFER_TOO_SMALL;
+    if (out_len > (uint64_t)INT32_MAX)
+        out_len = (uint64_t)INT32_MAX;
+
+    if (((uintptr_t)pcm_ptr % _Alignof(opus_int16)) == 0) {
+        return opus_encode((OpusEncoder *)enc, (const opus_int16 *)pcm_ptr,
+                           (int)frame_samples, out_ptr, (opus_int32)out_len);
+    }
+    opus_int16 aligned[HOPUS_MAX_SINGLE_FRAME_SAMPLES * 2u];
+    memcpy(aligned, pcm_ptr, (size_t)expected_bytes);
+    return opus_encode((OpusEncoder *)enc, aligned, (int)frame_samples,
+                       out_ptr, (opus_int32)out_len);
+}
+
+int32_t hopus_encode_f32(void *enc, uint32_t channels, uint32_t frame_samples,
+                         const uint8_t *pcm_ptr, uint64_t pcm_len,
+                         uint8_t *out_ptr, uint64_t out_len)
+{
+    if ((channels != 1u && channels != 2u) || !valid_single_frame_samples(frame_samples))
+        return OPUS_BAD_ARG;
+    uint64_t expected_bytes = (uint64_t)frame_samples * channels * sizeof(float);
+    if (pcm_len != expected_bytes)
+        return OPUS_BAD_ARG;
+    if (out_len == 0)
+        return OPUS_BUFFER_TOO_SMALL;
+    if (out_len > (uint64_t)INT32_MAX)
+        out_len = (uint64_t)INT32_MAX;
+
+    if (((uintptr_t)pcm_ptr % _Alignof(float)) == 0) {
+        return opus_encode_float((OpusEncoder *)enc, (const float *)pcm_ptr,
+                                 (int)frame_samples, out_ptr, (opus_int32)out_len);
+    }
+    float aligned[HOPUS_MAX_SINGLE_FRAME_SAMPLES * 2u];
+    memcpy(aligned, pcm_ptr, (size_t)expected_bytes);
+    return opus_encode_float((OpusEncoder *)enc, aligned, (int)frame_samples,
+                             out_ptr, (opus_int32)out_len);
+}
+
+int32_t hopus_decode_i16(void *dec, uint32_t channels, uint32_t max_samples,
+                         const uint8_t *packet_ptr, uint64_t packet_len,
+                         int32_t fec, uint8_t *pcm_ptr, uint64_t pcm_len)
+{
+    if ((channels != 1u && channels != 2u) || max_samples == 0 ||
+        max_samples > HOPUS_MAX_DECODE_SAMPLES || (fec != 0 && fec != 1))
+        return OPUS_BAD_ARG;
+    if (packet_len == 0 || packet_len > (uint64_t)INT32_MAX)
+        return OPUS_INVALID_PACKET;
+    uint64_t needed_bytes = (uint64_t)max_samples * channels * sizeof(opus_int16);
+    if (pcm_len < needed_bytes)
+        return OPUS_BUFFER_TOO_SMALL;
+
+    if (((uintptr_t)pcm_ptr % _Alignof(opus_int16)) == 0) {
+        return opus_decode((OpusDecoder *)dec, packet_ptr, (opus_int32)packet_len,
+                           (opus_int16 *)pcm_ptr, (int)max_samples, (int)fec);
+    }
+    opus_int16 aligned[HOPUS_MAX_DECODE_SAMPLES * 2u];
+    int32_t rc = opus_decode((OpusDecoder *)dec, packet_ptr, (opus_int32)packet_len,
+                             aligned, (int)max_samples, (int)fec);
+    if (rc > 0) {
+        memcpy(pcm_ptr, aligned, (size_t)((uint64_t)rc * channels * sizeof(opus_int16)));
+    }
+    return rc;
+}
+
+int32_t hopus_decode_plc_i16(void *dec, uint32_t channels, uint32_t frame_samples,
+                             uint8_t *pcm_ptr, uint64_t pcm_len)
+{
+    if ((channels != 1u && channels != 2u) || !valid_single_frame_samples(frame_samples))
+        return OPUS_BAD_ARG;
+    uint64_t needed_bytes = (uint64_t)frame_samples * channels * sizeof(opus_int16);
+    if (pcm_len < needed_bytes)
+        return OPUS_BUFFER_TOO_SMALL;
+
+    if (((uintptr_t)pcm_ptr % _Alignof(opus_int16)) == 0) {
+        return opus_decode((OpusDecoder *)dec, NULL, 0,
+                           (opus_int16 *)pcm_ptr, (int)frame_samples, 0);
+    }
+    opus_int16 aligned[HOPUS_MAX_SINGLE_FRAME_SAMPLES * 2u];
+    int32_t rc = opus_decode((OpusDecoder *)dec, NULL, 0,
+                             aligned, (int)frame_samples, 0);
+    if (rc > 0) {
+        memcpy(pcm_ptr, aligned, (size_t)((uint64_t)rc * channels * sizeof(opus_int16)));
+    }
+    return rc;
+}
+
+int32_t hopus_decode_f32(void *dec, uint32_t channels, uint32_t max_samples,
+                         const uint8_t *packet_ptr, uint64_t packet_len,
+                         int32_t fec, uint8_t *pcm_ptr, uint64_t pcm_len)
+{
+    if ((channels != 1u && channels != 2u) || max_samples == 0 ||
+        max_samples > HOPUS_MAX_DECODE_SAMPLES || (fec != 0 && fec != 1))
+        return OPUS_BAD_ARG;
+    if (packet_len == 0 || packet_len > (uint64_t)INT32_MAX)
+        return OPUS_INVALID_PACKET;
+    uint64_t needed_bytes = (uint64_t)max_samples * channels * sizeof(float);
+    if (pcm_len < needed_bytes)
+        return OPUS_BUFFER_TOO_SMALL;
+
+    if (((uintptr_t)pcm_ptr % _Alignof(float)) == 0) {
+        return opus_decode_float((OpusDecoder *)dec, packet_ptr, (opus_int32)packet_len,
+                                 (float *)pcm_ptr, (int)max_samples, (int)fec);
+    }
+    float aligned[HOPUS_MAX_DECODE_SAMPLES * 2u];
+    int32_t rc = opus_decode_float((OpusDecoder *)dec, packet_ptr, (opus_int32)packet_len,
+                                   aligned, (int)max_samples, (int)fec);
+    if (rc > 0) {
+        memcpy(pcm_ptr, aligned, (size_t)((uint64_t)rc * channels * sizeof(float)));
+    }
+    return rc;
+}
+
+int32_t hopus_decode_plc_f32(void *dec, uint32_t channels, uint32_t frame_samples,
+                             uint8_t *pcm_ptr, uint64_t pcm_len)
+{
+    if ((channels != 1u && channels != 2u) || !valid_single_frame_samples(frame_samples))
+        return OPUS_BAD_ARG;
+    uint64_t needed_bytes = (uint64_t)frame_samples * channels * sizeof(float);
+    if (pcm_len < needed_bytes)
+        return OPUS_BUFFER_TOO_SMALL;
+
+    if (((uintptr_t)pcm_ptr % _Alignof(float)) == 0) {
+        return opus_decode_float((OpusDecoder *)dec, NULL, 0,
+                                 (float *)pcm_ptr, (int)frame_samples, 0);
+    }
+    float aligned[HOPUS_MAX_SINGLE_FRAME_SAMPLES * 2u];
+    int32_t rc = opus_decode_float((OpusDecoder *)dec, NULL, 0,
+                                   aligned, (int)frame_samples, 0);
+    if (rc > 0) {
+        memcpy(pcm_ptr, aligned, (size_t)((uint64_t)rc * channels * sizeof(float)));
+    }
+    return rc;
+}
+
+int32_t hopus_set_bitrate(void *enc, int32_t value)
+{
+    return opus_encoder_ctl((OpusEncoder *)enc, OPUS_SET_BITRATE((opus_int32)value));
+}
+
+int32_t hopus_set_complexity(void *enc, int32_t value)
+{
+    return opus_encoder_ctl((OpusEncoder *)enc, OPUS_SET_COMPLEXITY((opus_int32)value));
+}
+
+int32_t hopus_set_fec(void *enc, int32_t value)
+{
+    return opus_encoder_ctl((OpusEncoder *)enc, OPUS_SET_INBAND_FEC((opus_int32)value));
+}
+
+int32_t hopus_set_dtx(void *enc, int32_t value)
+{
+    return opus_encoder_ctl((OpusEncoder *)enc, OPUS_SET_DTX((opus_int32)value));
+}
+
+int32_t hopus_set_packet_loss_percent(void *enc, int32_t value)
+{
+    return opus_encoder_ctl((OpusEncoder *)enc, OPUS_SET_PACKET_LOSS_PERC((opus_int32)value));
+}
+
+int32_t hopus_get_lookahead(void *enc)
+{
+    opus_int32 lookahead = 0;
+    int rc = opus_encoder_ctl((OpusEncoder *)enc, OPUS_GET_LOOKAHEAD(&lookahead));
+    return rc < 0 ? rc : (int32_t)lookahead;
+}

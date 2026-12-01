@@ -1,0 +1,37 @@
+pkg_v1.Package(
+    name: "hirsel.ai/opus_native",
+    version: "1.0.0",
+    min_hirsel: "0.4.4",
+    description: Some("Native libopus 1.5.2 VoIP encoder and decoder (48 kHz mono/stereo, FEC, PLC, DTX)."),
+    charge: ChargeV1,
+    sources: [
+        ("opus_native.hirsel", "opus_native"),
+        ("native.hirsel", "native"),
+    ],
+    dependencies: [
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+    ],
+    tests: Some(Tests(
+        sources: [("tests.hirsel", "tests"), ("tests_vectors.hirsel", "tests")],
+        root_limit: Some(134217728),
+        grants: [Foreign("hirsel.ai/opus_native@1/opus_native/Opus")],
+        runs: [],
+    )),
+    foreign: Some([
+        ("native", Native(
+            symbols: "hopus_",
+            archives: [
+                ArchiveFile(
+                    target: "x86_64-unknown-linux-gnu",
+                    file: "native/x86_64-unknown-linux-gnu/libhirsel_opus_native.a",
+                    sha256: "aec810749db1f274240a14142eb51d0582b7d4013bb4a4bf3a89aad2d8d90604",
+                ),
+                ArchiveFile(
+                    target: "aarch64-apple-darwin",
+                    file: "native/aarch64-apple-darwin/libhirsel_opus_native.a",
+                    sha256: "1896f4a22242994b6ac978cb8464f4ddd4c1ce41c6d56d4448f36d3c0c8c9708",
+                ),
+            ],
+        )),
+    ]),
+)

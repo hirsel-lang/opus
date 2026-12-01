@@ -1,0 +1,47 @@
+pub fn encoder_create(f: Foreign[opus_native.Opus], channels: i32, mut err: Bytes) -> Option[
+    foreign.Ptr[opus_native.EncoderHandle]]
+
+pub fn encoder_destroy(f: Foreign[opus_native.Opus], take enc: foreign.Ptr[
+    opus_native.EncoderHandle])
+
+pub fn decoder_create(f: Foreign[opus_native.Opus], channels: i32, mut err: Bytes) -> Option[
+    foreign.Ptr[opus_native.DecoderHandle]]
+
+pub fn decoder_destroy(f: Foreign[opus_native.Opus], take dec: foreign.Ptr[
+    opus_native.DecoderHandle])
+
+pub fn encode_i16(f: Foreign[opus_native.Opus], enc: foreign.Ptr[opus_native.EncoderHandle],
+    channels: u32, frame_samples: u32, pcm: Bytes, mut out: Bytes) -> i32
+
+pub fn encode_f32(f: Foreign[opus_native.Opus], enc: foreign.Ptr[opus_native.EncoderHandle],
+    channels: u32, frame_samples: u32, pcm: Bytes, mut out: Bytes) -> i32
+
+pub fn decode_i16(f: Foreign[opus_native.Opus], dec: foreign.Ptr[opus_native.DecoderHandle],
+    channels: u32, max_samples: u32, packet: Bytes, fec: i32, mut pcm: Bytes) -> i32
+
+pub fn decode_plc_i16(f: Foreign[opus_native.Opus], dec: foreign.Ptr[opus_native.DecoderHandle],
+    channels: u32, frame_samples: u32, mut pcm: Bytes) -> i32
+
+pub fn decode_f32(f: Foreign[opus_native.Opus], dec: foreign.Ptr[opus_native.DecoderHandle],
+    channels: u32, max_samples: u32, packet: Bytes, fec: i32, mut pcm: Bytes) -> i32
+
+pub fn decode_plc_f32(f: Foreign[opus_native.Opus], dec: foreign.Ptr[opus_native.DecoderHandle],
+    channels: u32, frame_samples: u32, mut pcm: Bytes) -> i32
+
+pub fn set_bitrate(f: Foreign[opus_native.Opus], enc: foreign.Ptr[opus_native.EncoderHandle],
+    value: i32) -> i32
+
+pub fn set_complexity(f: Foreign[opus_native.Opus], enc: foreign.Ptr[opus_native.EncoderHandle],
+    value: i32) -> i32
+
+pub fn set_fec(f: Foreign[opus_native.Opus], enc: foreign.Ptr[opus_native.EncoderHandle],
+    value: i32) -> i32
+
+pub fn set_dtx(f: Foreign[opus_native.Opus], enc: foreign.Ptr[opus_native.EncoderHandle],
+    value: i32) -> i32
+
+pub fn set_packet_loss_percent(f: Foreign[opus_native.Opus], enc: foreign.Ptr[
+    opus_native.EncoderHandle], value: i32) -> i32
+
+pub fn get_lookahead(f: Foreign[opus_native.Opus], enc: foreign.Ptr[opus_native.EncoderHandle]) ->
+    i32

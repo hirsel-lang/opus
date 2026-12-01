@@ -1,0 +1,4 @@
+.hirsel/
+.hirsel-core/
+*.hpkg
+/tmp/
