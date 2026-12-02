@@ -38,7 +38,8 @@ if [ -n "$darwin_kit" ]; then
     base_flags="-std=c11 -O2 -flto -Wno-#warnings -fPIC -fno-math-errno -fno-strict-aliasing -ffile-prefix-map=$root=. $defs $incs"
 else
     cc_cmd="$llvm/bin/clang"
-    base_flags="--target=x86_64-unknown-linux-gnu -Wno-#warnings -std=c11 -O2 -fPIC -fno-ident -fno-math-errno -fno-strict-aliasing -ffile-prefix-map=$root=. $defs $incs"
+    linux_release="-DNDEBUG -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0"
+    base_flags="--target=x86_64-unknown-linux-gnu $linux_release -Wno-#warnings -std=c11 -O2 -fPIC -fno-ident -fno-math-errno -fno-strict-aliasing -ffile-prefix-map=$root=. $defs $incs"
 fi
 
 idx=0
@@ -62,7 +63,8 @@ if [ -n "$darwin_kit" ]; then
         -c "$root/c/hopus_darwin_math.c" -o "$darwin_math_obj"
     printf '%s\n' "$darwin_math_obj" >> "$objs_list"
 else
-    "$llvm/bin/clang" --target=x86_64-unknown-linux-gnu -std=c11 -O2 -fPIC -fno-ident -fno-math-errno \
+    # shellcheck disable=SC2086
+    "$llvm/bin/clang" --target=x86_64-unknown-linux-gnu $linux_release -std=c11 -O2 -fPIC -fno-ident -fno-math-errno \
         -Wall -Wextra -Werror -Wno-unterminated-string-initialization \
         "-ffile-prefix-map=$root=." "-ffile-prefix-map=$stage=stage" \
         -I"$stage" -I"$opus/include" -c "$root/c/hirsel_opus.c" -o "$adapter_obj"

@@ -25,7 +25,7 @@ pkg_v1.Package(
                 ArchiveFile(
                     target: "x86_64-unknown-linux-gnu",
                     file: "native/x86_64-unknown-linux-gnu/libhirsel_opus_native.a",
-                    sha256: "4f0970f77e9ec76be7ff7a0c917eccbc0e7e03ca9d84941b4a2cafc18aff8341",
+                    sha256: "6fb30ebb82242845387097ae2abb3a45a2dd4c5ac9b327a3adcb424c0c817a3e",
                     system: None,
                 ),
                 ArchiveFile(
