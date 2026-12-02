@@ -246,3 +246,117 @@ int32_t hopus_get_lookahead(void *enc)
     int rc = opus_encoder_ctl((OpusEncoder *)enc, OPUS_GET_LOOKAHEAD(&lookahead));
     return rc < 0 ? rc : (int32_t)lookahead;
 }
+
+int32_t hopus_set_dred_duration(void *enc, int32_t value)
+{
+    return opus_encoder_ctl((OpusEncoder *)enc, OPUS_SET_DRED_DURATION((opus_int32)value));
+}
+
+int32_t hopus_decoder_set_complexity(void *dec, int32_t value)
+{
+    return opus_decoder_ctl((OpusDecoder *)dec, OPUS_SET_COMPLEXITY((opus_int32)value));
+}
+
+void *hopus_dred_decoder_create(uint8_t *err_ptr, uint64_t err_len)
+{
+    int err = OPUS_ALLOC_FAIL;
+    OpusDREDDecoder *dred_dec = opus_dred_decoder_create(&err);
+    if (!dred_dec) {
+        write_i32_le(err_ptr, err_len, err < 0 ? err : OPUS_ALLOC_FAIL);
+        return NULL;
+    }
+    write_i32_le(err_ptr, err_len, OPUS_OK);
+    return dred_dec;
+}
+
+void hopus_dred_decoder_destroy(void *dred_dec)
+{
+    opus_dred_decoder_destroy((OpusDREDDecoder *)dred_dec);
+}
+
+void *hopus_dred_alloc(uint8_t *err_ptr, uint64_t err_len)
+{
+    int err = OPUS_ALLOC_FAIL;
+    OpusDRED *dred = opus_dred_alloc(&err);
+    if (!dred) {
+        write_i32_le(err_ptr, err_len, err < 0 ? err : OPUS_ALLOC_FAIL);
+        return NULL;
+    }
+    write_i32_le(err_ptr, err_len, OPUS_OK);
+    return dred;
+}
+
+void hopus_dred_free(void *dred)
+{
+    opus_dred_free((OpusDRED *)dred);
+}
+
+/* Parses the DRED extension of `packet` into `dred`, decoding at most
+   `max_dred_samples` (at 48 kHz) of redundancy without deferral. Returns the
+   number of samples of redundancy available before the packet's first sample
+   (0 when the packet carries no DRED) and writes `dred_end` to `end_ptr`. */
+int32_t hopus_dred_parse(void *dred_dec, void *dred, const uint8_t *packet_ptr,
+                         uint64_t packet_len, uint32_t max_dred_samples,
+                         uint8_t *end_ptr, uint64_t end_len)
+{
+    if (packet_len == 0 || packet_len > (uint64_t)INT32_MAX)
+        return OPUS_INVALID_PACKET;
+    if (max_dred_samples == 0 || max_dred_samples > (uint32_t)INT32_MAX / 100u)
+        return OPUS_BAD_ARG;
+    int dred_end = 0;
+    int rc = opus_dred_parse((OpusDREDDecoder *)dred_dec, (OpusDRED *)dred, packet_ptr,
+                             (opus_int32)packet_len, (opus_int32)max_dred_samples,
+                             HOPUS_SAMPLE_RATE, &dred_end, 0);
+    write_i32_le(end_ptr, end_len, rc < 0 ? 0 : dred_end);
+    return rc;
+}
+
+int32_t hopus_dred_decode_i16(void *dec, void *dred, uint32_t channels, uint32_t dred_offset,
+                              uint32_t frame_samples, uint8_t *pcm_ptr, uint64_t pcm_len)
+{
+    if ((channels != 1u && channels != 2u) || !valid_single_frame_samples(frame_samples) ||
+        dred_offset == 0 || dred_offset > (uint32_t)INT32_MAX)
+        return OPUS_BAD_ARG;
+    uint64_t needed_bytes = (uint64_t)frame_samples * channels * sizeof(opus_int16);
+    if (pcm_len < needed_bytes)
+        return OPUS_BUFFER_TOO_SMALL;
+
+    if (((uintptr_t)pcm_ptr % _Alignof(opus_int16)) == 0) {
+        return opus_decoder_dred_decode((OpusDecoder *)dec, (const OpusDRED *)dred,
+                                        (opus_int32)dred_offset, (opus_int16 *)pcm_ptr,
+                                        (opus_int32)frame_samples);
+    }
+    opus_int16 aligned[HOPUS_MAX_SINGLE_FRAME_SAMPLES * 2u];
+    int32_t rc = opus_decoder_dred_decode((OpusDecoder *)dec, (const OpusDRED *)dred,
+                                          (opus_int32)dred_offset, aligned,
+                                          (opus_int32)frame_samples);
+    if (rc > 0) {
+        memcpy(pcm_ptr, aligned, (size_t)((uint64_t)rc * channels * sizeof(opus_int16)));
+    }
+    return rc;
+}
+
+int32_t hopus_dred_decode_f32(void *dec, void *dred, uint32_t channels, uint32_t dred_offset,
+                              uint32_t frame_samples, uint8_t *pcm_ptr, uint64_t pcm_len)
+{
+    if ((channels != 1u && channels != 2u) || !valid_single_frame_samples(frame_samples) ||
+        dred_offset == 0 || dred_offset > (uint32_t)INT32_MAX)
+        return OPUS_BAD_ARG;
+    uint64_t needed_bytes = (uint64_t)frame_samples * channels * sizeof(float);
+    if (pcm_len < needed_bytes)
+        return OPUS_BUFFER_TOO_SMALL;
+
+    if (((uintptr_t)pcm_ptr % _Alignof(float)) == 0) {
+        return opus_decoder_dred_decode_float((OpusDecoder *)dec, (const OpusDRED *)dred,
+                                              (opus_int32)dred_offset, (float *)pcm_ptr,
+                                              (opus_int32)frame_samples);
+    }
+    float aligned[HOPUS_MAX_SINGLE_FRAME_SAMPLES * 2u];
+    int32_t rc = opus_decoder_dred_decode_float((OpusDecoder *)dec, (const OpusDRED *)dred,
+                                                (opus_int32)dred_offset, aligned,
+                                                (opus_int32)frame_samples);
+    if (rc > 0) {
+        memcpy(pcm_ptr, aligned, (size_t)((uint64_t)rc * channels * sizeof(float)));
+    }
+    return rc;
+}

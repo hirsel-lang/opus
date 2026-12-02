@@ -26,8 +26,8 @@ trap 'rm -rf "$stage"' EXIT
 "$compiler" inspect . --foreign-header hirsel.ai/opus_native@1/native "$@" > "$stage/native.h"
 
 opus="$root/vendor/opus"
-defs="-DOPUS_BUILD -DVAR_ARRAYS -DFLOAT_APPROX -DHAVE_LRINT -DHAVE_LRINTF -DDISABLE_DEBUG_FLOAT -DPACKAGE_VERSION=\"1.5.2\""
-incs="-I$opus/include -I$opus/celt -I$opus/silk -I$opus/silk/float -I$opus/src"
+defs="-DOPUS_BUILD -DENABLE_DEEP_PLC -DENABLE_DRED -DENABLE_OSCE -DVAR_ARRAYS -DFLOAT_APPROX -DHAVE_LRINT -DHAVE_LRINTF -DDISABLE_DEBUG_FLOAT -DPACKAGE_VERSION=\"1.5.2\""
+incs="-I$opus -I$opus/include -I$opus/celt -I$opus/silk -I$opus/silk/float -I$opus/src -I$opus/dnn"
 
 objs_list="$stage/objs.txt"
 : > "$objs_list"
@@ -35,10 +35,10 @@ mkdir -p "$stage/obj"
 
 if [ -n "$darwin_kit" ]; then
     cc_cmd="$darwin_kit/darwin-cc"
-    base_flags="-std=c11 -O2 -flto -fPIC -fno-math-errno -fno-strict-aliasing -ffile-prefix-map=$root=. $defs $incs"
+    base_flags="-std=c11 -O2 -flto -Wno-#warnings -fPIC -fno-math-errno -fno-strict-aliasing -ffile-prefix-map=$root=. $defs $incs"
 else
     cc_cmd="$llvm/bin/clang"
-    base_flags="--target=x86_64-unknown-linux-gnu -std=c11 -O2 -fPIC -fno-ident -fno-math-errno -fno-strict-aliasing -ffile-prefix-map=$root=. $defs $incs"
+    base_flags="--target=x86_64-unknown-linux-gnu -Wno-#warnings -std=c11 -O2 -fPIC -fno-ident -fno-math-errno -fno-strict-aliasing -ffile-prefix-map=$root=. $defs $incs"
 fi
 
 idx=0
