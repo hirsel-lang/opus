@@ -314,11 +314,44 @@ fn law_lost_packet_plc_yields_full_frame(f: Foreign[opus_native.Opus]) -> Result
     Ok(())
 }
 
-/// Law 3 (in-band FEC recovery): enables FEC and expected packet loss, encodes
-/// consecutive 20 ms frames, drops a frame, and recovers it via `decode_fec`
-/// and `decode_fec_f32` using the next packet.
-/// Catches: broken OPUS_SET_INBAND_FEC / OPUS_SET_PACKET_LOSS_PERC CTLs or
-/// decode_fec=1 flag not forwarded to opus_decode / opus_decode_float.
+// The power of `x` at `hz` over its samples at 48 kHz (Goertzel).
+fn tone_power(x: List[f64], hz: f64) -> f64 {
+    let c = 2.0 * std.float.cos(TWO_PI * hz / 48000.0)
+    let mut s1: f64 = 0.0
+    let mut s2: f64 = 0.0
+    for v in x {
+        let s0 = v + c * s1 - s2
+        s2 = s1
+        s1 = s0
+    }
+    s1 * s1 + s2 * s2 - c * s1 * s2
+}
+
+// Eight 20 ms mono frames: 440 Hz through frame 4, 660 Hz in frame 5 and 880 Hz from
+// frame 6 on.
+fn stepped_tone_i16() -> Bytes {
+    let mut out: Bytes = list.with_capacity(8 * 960 * 2)
+    for i in 0u64 .. 8 * 960 {
+        let hz: f64 = if i < 5 * 960 {
+            440.0
+        } else if i < 6 * 960 {
+            660.0
+        } else {
+            880.0
+        }
+        let t: f64 = float.from_int(i)
+        let v = std.float.sin(TWO_PI * hz * t / 48000.0) * 16384.0
+        push_i16_le(mut out, result.unwrap(float.to_int(float.round(v))))
+    }
+    out
+}
+
+/// Law 3 (in-band FEC recovery): with FEC and expected loss set, frame 5 is lost and
+/// recovered from packet 6, for both sample formats. Only frame 5 is 660 Hz, so the
+/// recovered frame is mostly 660 Hz: concealment would continue frame 4's 440 Hz, and
+/// packet 6 decoded as itself, next, is mostly 880 Hz.
+/// Catches: broken OPUS_SET_INBAND_FEC / OPUS_SET_PACKET_LOSS_PERC CTLs, or decode_fec=1
+/// not forwarded to opus_decode / opus_decode_float, which decodes frame 6 in its place.
 @test
 fn law_fec_recovery(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.Error] {
     let mut enc = opus_native.encoder(f, Mono)?
@@ -328,7 +361,7 @@ fn law_fec_recovery(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.Erro
     opus_native.set_packet_loss_percent(mut enc, 20)?
     let mut dec_i16 = opus_native.decoder(f, Mono)?
     let mut dec_f32 = opus_native.decoder(f, Mono)?
-    let input = synth_sine_i16(8 * 960, 1)
+    let input = stepped_tone_i16()
     let frame_bytes = 960 * 2u64
     let mut pkts: List[Bytes] = list.new()
     let mut pkt_buf = zero_bytes(1500)
@@ -351,6 +384,19 @@ fn law_fec_recovery(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.Erro
     let rec32 = opus_native.decode_fec_f32(mut dec_f32, pkts[6], mut pcm32)?
     if rec16 != 960 || rec32 != 960 {
         fail("FEC recovery did not return a full 960-sample frame")
+    }
+    for x in[bytes_to_f64_i16(pcm16), bytes_to_f64_f32(pcm32)] {
+        let own = tone_power(x, 660.0)
+        if !float.gt(own, tone_power(x, 440.0)) || !float.gt(own, tone_power(x, 880.0)) {
+            fail("FEC recovery is not mostly frame 5's 660 Hz")
+        }
+    }
+    let _ = opus_native.decode_view(mut dec_i16, Some(view pkts[6]), mut pcm16)?
+    let _ = opus_native.decode_view_f32(mut dec_f32, Some(view pkts[6]), mut pcm32)?
+    for x in[bytes_to_f64_i16(pcm16), bytes_to_f64_f32(pcm32)] {
+        if !float.gt(tone_power(x, 880.0), tone_power(x, 440.0)) {
+            fail("packet 6 decoded as itself is not mostly 880 Hz")
+        }
     }
     Ok(())
 }
