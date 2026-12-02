@@ -20,7 +20,7 @@ fn chord_db_error(want: List[f64], got: List[f64], frames: u64) -> (f64, f64) {
     for k in 0u64 .. frames {
         let w = list.slice(want, k * 960, k * 960 + 960)
         let g = list.slice(got, k * 960, k * 960 + 960)
-        for hz in[440.0f64, 660.0f64, 880.0f64] {
+        for hz in [440.0f64, 660.0f64, 880.0f64] {
             let db = 10.0 * (std.float.ln((tone_power(g, hz) + 1.0) / (tone_power(w, hz) + 1.0)) /
                 LN_10)
             let d = if float.lt(db, 0.0) {
@@ -65,7 +65,7 @@ fn law_dred_recovery(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.Err
     let (got16, got32, plc, _) = recover_dred_burst(f, input)?
     let want = bytes_to_f64_i16(list.slice(input, 10 * 960 * 2, 15 * 960 * 2))
     let (_, plc_mean) = chord_db_error(want, plc, 5)
-    for got in[got16, got32] {
+    for got in [got16, got32] {
         let (worst, mean) = chord_db_error(want, got, 5)
         if !float.le(worst, 20.0) || !float.lt(mean, plc_mean) {
             let mut why = "DRED burst recovery misses the chord: worst dB "
@@ -200,14 +200,14 @@ fn law_dred_packet_alignment(f: Foreign[opus_native.Opus]) -> Result[(), opus_na
         let spectrum = packet_spectrum(list.slice(orig, start + 120, start + 960))
         list.push(mut reference, take spectrum)
     }
-    for got in[got16, got32] {
+    for got in [got16, got32] {
         for packet in 0u64 .. 5 {
             let start = packet * 960
             let spectrum = packet_spectrum(list.slice(got, start + 120, start + 960))
             let own = spectral_correlation(spectrum, reference[packet + 1])
             for candidate in 0u64 .. 7 {
-                if candidate != packet + 1 && !float.gt(own, spectral_correlation(spectrum,
-                    reference[candidate])) {
+                if candidate != packet + 1 && !float.gt(own,
+                    spectral_correlation(spectrum, reference[candidate])) {
                     fail("DRED packet correlation peaks at a nonzero lag")
                 }
             }

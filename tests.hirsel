@@ -229,7 +229,7 @@ fn law_round_trip_sine_440hz_f32(f: Foreign[opus_native.Opus]) -> Result[(), opu
 @test
 fn law_lost_packet_plc_yields_full_frame(f: Foreign[opus_native.Opus]) -> Result[(),
     opus_native.Error] {
-    let valid_sizes: Inline[u64, 6] =[120, 240, 480, 960, 1920, 2880]
+    let valid_sizes: Inline[u64, 6] = [120, 240, 480, 960, 1920, 2880]
     for ch_idx in 0u64 .. 2 {
         let (channels_enum, ch): (opus_native.Channels, u64) = if ch_idx == 0 {
             (Mono, 1)
@@ -369,7 +369,7 @@ fn law_fec_recovery(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.Erro
     if rec16 != 960 || rec32 != 960 {
         fail("FEC recovery did not return a full 960-sample frame")
     }
-    for x in[bytes_to_f64_i16(pcm16), bytes_to_f64_f32(pcm32)] {
+    for x in [bytes_to_f64_i16(pcm16), bytes_to_f64_f32(pcm32)] {
         let own = tone_power(x, 660.0)
         if !float.gt(own, tone_power(x, 440.0)) || !float.gt(own, tone_power(x, 880.0)) {
             fail("FEC recovery is not mostly frame 5's 660 Hz")
@@ -377,7 +377,7 @@ fn law_fec_recovery(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.Erro
     }
     let _ = opus_native.decode_view(mut dec_i16, Some(view pkts[6]), mut pcm16)?
     let _ = opus_native.decode_view_f32(mut dec_f32, Some(view pkts[6]), mut pcm32)?
-    for x in[bytes_to_f64_i16(pcm16), bytes_to_f64_f32(pcm32)] {
+    for x in [bytes_to_f64_i16(pcm16), bytes_to_f64_f32(pcm32)] {
         if !float.gt(tone_power(x, 880.0), tone_power(x, 440.0)) {
             fail("packet 6 decoded as itself is not mostly 880 Hz")
         }
@@ -394,8 +394,8 @@ fn law_fec_recovery(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.Erro
 @test
 fn law_invalid_frame_size_refused_before_native(f: Foreign[opus_native.Opus]) -> Result[(),
     opus_native.Error] {
-    let valid_sizes: Inline[u64, 6] =[120, 240, 480, 960, 1920, 2880]
-    let invalid_sizes: Inline[u64, 19] =[0, 1, 60, 119, 121, 239, 241, 479, 481, 959, 961, 1440,
+    let valid_sizes: Inline[u64, 6] = [120, 240, 480, 960, 1920, 2880]
+    let invalid_sizes: Inline[u64, 19] = [0, 1, 60, 119, 121, 239, 241, 479, 481, 959, 961, 1440,
         1919, 1921, 2879, 2881, 3840, 4800, 5760]
     for i in 0u64 .. 6 {
         if !opus_native.is_valid_frame_samples(valid_sizes[i]) {
@@ -573,7 +573,7 @@ fn opus_compare_quality(ref_stereo_bytes: Bytes, test_bytes: Bytes, channels: u6
             list.push(mut y, yv)
         }
     }
-    let bands: Inline[u64, 22] =[0, 2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 68, 80,
+    let bands: Inline[u64, 22] = [0, 2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 68, 80,
         96, 120, 156, 200]
     let nbands = 21u64
     let nfreqs = 240u64

@@ -434,8 +434,8 @@ pub fn dred_parse(dd: DredDecoder, mut state: Dred, packet: View[Bytes], max_sam
         return Error(BadArg)
     }
     let mut end = b"\x00\x00\x00\x00"
-    let available = count(native.dred_parse(dd.f, dd.p, state.p, packet, int.narrow(max_samples),
-        mut end))?
+    let available = count(
+        native.dred_parse(dd.f, dd.p, state.p, packet, int.narrow(max_samples), mut end))?
     let raw: u32 = list.word_le(end, 0)
     Ok(DredSpan(available: available, end: int.widen(raw)))
 }
