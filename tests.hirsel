@@ -436,11 +436,32 @@ fn chord_db_error(want: List[f64], got: List[f64], frames: u64) -> (f64, f64) {
 /// state not reaching opus_decoder_dred_decode / _float (plain concealment instead).
 @test
 fn law_dred_recovery(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.Error] {
+    let input = chord_i16(20)
+    let (got16, got32, plc, _) = recover_dred_burst(f, input)?
+    let want = bytes_to_f64_i16(list.slice(input, 10 * 960 * 2, 15 * 960 * 2))
+    let (_, plc_mean) = chord_db_error(want, plc, 5)
+    for got in[got16, got32] {
+        let (worst, mean) = chord_db_error(want, got, 5)
+        if !float.le(worst, 20.0) || !float.lt(mean, plc_mean) {
+            let mut why = "DRED burst recovery misses the chord: worst dB "
+            std.float.push_f64(mut why, worst)
+            string.push(mut why, ", mean dB ")
+            std.float.push_f64(mut why, mean)
+            string.push(mut why, ", concealment mean dB ")
+            std.float.push_f64(mut why, plc_mean)
+            fail(take why)
+        }
+    }
+    Ok(())
+}
+
+fn recover_dred_burst(f: Foreign[opus_native.Opus], input: Bytes) -> Result[(List[f64], List[f64],
+    List[f64], u64), opus_native.Error] {
     let mut enc = opus_native.encoder(f, Mono)?
     opus_native.set_bitrate(mut enc, 32000)?
     opus_native.set_packet_loss_percent(mut enc, 20)?
     opus_native.set_dred_duration(mut enc, 20)?
-    let input = chord_i16(20)
+    let lookahead = opus_native.lookahead(mut enc)?
     let frame_bytes = 960 * 2u64
     let mut pkts: List[Bytes] = list.new()
     let mut pkt_buf = zero_bytes(1500)
@@ -458,7 +479,6 @@ fn law_dred_recovery(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.Err
     if span.available < 5 * 960 {
         fail("packet 15 carries less than 100 ms of DRED")
     }
-    let want = bytes_to_f64_i16(list.slice(input, 10 * frame_bytes, 15 * frame_bytes))
     let mut dec_i16 = opus_native.decoder(f, Mono)?
     let mut dec_f32 = opus_native.decoder(f, Mono)?
     let mut dec_plc = opus_native.decoder(f, Mono)?
@@ -485,17 +505,87 @@ fn law_dred_recovery(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.Err
         let _ = opus_native.decode(mut dec_plc, None, mut pcm16)?
         list.append(mut plc, bytes_to_f64_i16(pcm16))
     }
-    let (_, plc_mean) = chord_db_error(want, plc, 5)
+    Ok((take got16, take got32, take plc, lookahead))
+}
+
+// Wake the voiced decoder at 100 Hz, then ramp by 50 Hz per packet. Adjacent
+// packets have overlapping harmonics but distinct spectra.
+fn chirp_i16() -> Bytes {
+    let mut out: Bytes = list.with_capacity(20 * 960 * 2)
+    let mut phase = 0.0f64
+    for i in 0u64 .. 20 * 960 {
+        let ramp: f64 = float.from_int(order.max(i, 8 * 960) - 8 * 960)
+        let hz = 100.0 + 50.0 * ramp / 960.0
+        phase += TWO_PI * hz / 48000.0
+        let v = 8000.0 * std.float.sin(phase) + 6000.0 * std.float.sin(2.0 * phase) + 4000.0 *
+            std.float.sin(3.0 * phase)
+        push_i16_le(mut out, result.unwrap(float.to_int(float.round(v))))
+    }
+    take out
+}
+
+fn packet_spectrum(samples: List[f64]) -> List[f64] {
+    let n = list.len(samples)
+    let width: f64 = float.from_int(n - 1)
+    let mut windowed: List[f64] = list.with_capacity(n)
+    for i in 0u64 .. n {
+        let t: f64 = float.from_int(i)
+        list.push(mut windowed, samples[i] * (0.5 - 0.5 * std.float.cos(TWO_PI * t / width)))
+    }
+    let mut spectrum: List[f64] = list.with_capacity(60)
+    let mut energy = 0.0f64
+    for bin in 0u64 .. 60 {
+        let hz: f64 = float.from_int(100 + 25 * bin)
+        let power = tone_power(windowed, hz)
+        energy += power
+        list.push(mut spectrum, float.sqrt(power))
+    }
+    if !float.gt(energy, 0.0) {
+        fail("DRED alignment spectrum has no energy")
+    }
+    let norm = float.sqrt(energy)
+    for bin in 0u64 .. 60 {
+        spectrum[bin] /= norm
+    }
+    take spectrum
+}
+
+fn spectral_correlation(a: List[f64], b: List[f64]) -> f64 {
+    let mut sum = 0.0f64
+    for bin in 0u64 .. list.len(a) {
+        sum += a[bin] * b[bin]
+    }
+    sum
+}
+
+/// Each lost packet must peak at zero packet lag against the original chirp
+/// after codec lookahead. DRED synthesizes a new waveform, so correlate
+/// normalized spectra to compare alignment independently of phase and gain.
+@test
+fn law_dred_packet_alignment(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.Error] {
+    let input = chirp_i16()
+    let (got16, got32, _, lookahead) = recover_dred_burst(f, input)?
+    if lookahead > 960 {
+        fail("codec lookahead exceeds the alignment fixture's guard packet")
+    }
+    let orig = bytes_to_f64_i16(input)
+    let mut reference: List[List[f64]] = list.with_capacity(7)
+    for packet in 9u64 .. 16 {
+        let start = packet * 960 - lookahead
+        let spectrum = packet_spectrum(list.slice(orig, start + 120, start + 960))
+        list.push(mut reference, take spectrum)
+    }
     for got in[got16, got32] {
-        let (worst, mean) = chord_db_error(want, got, 5)
-        if !float.le(worst, 20.0) || !float.lt(mean, plc_mean) {
-            let mut why = "DRED burst recovery misses the chord: worst dB "
-            std.float.push_f64(mut why, worst)
-            string.push(mut why, ", mean dB ")
-            std.float.push_f64(mut why, mean)
-            string.push(mut why, ", concealment mean dB ")
-            std.float.push_f64(mut why, plc_mean)
-            fail(take why)
+        for packet in 0u64 .. 5 {
+            let start = packet * 960
+            let spectrum = packet_spectrum(list.slice(got, start + 120, start + 960))
+            let own = spectral_correlation(spectrum, reference[packet + 1])
+            for candidate in 0u64 .. 7 {
+                if candidate != packet + 1 && !float.gt(own, spectral_correlation(spectrum,
+                    reference[candidate])) {
+                    fail("DRED packet correlation peaks at a nonzero lag")
+                }
+            }
         }
     }
     Ok(())
