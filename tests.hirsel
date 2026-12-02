@@ -15,15 +15,8 @@ fn zero_bytes(size: u64) -> Bytes {
 }
 
 fn read_i16_le(b: Bytes, byte_offset: u64) -> i32 {
-    let lo: u32 = int.widen(b[byte_offset])
-    let hi: u32 = int.widen(b[byte_offset + 1])
-    let u = lo | (hi << 8)
-    let signed: i32 = int.truncate(u)
-    if u >= 32768 {
-        signed - 65536
-    } else {
-        signed
-    }
+    let sample: i16 = list.word_le(b, byte_offset)
+    int.widen(sample)
 }
 
 fn push_i16_le(mut b: Bytes, sample: i32) {
@@ -34,17 +27,8 @@ fn push_i16_le(mut b: Bytes, sample: i32) {
     } else {
         sample
     }
-    let u: u32 = int.truncate(clamped)
-    list.push(mut b, int.truncate(u & 0xff))
-    list.push(mut b, int.truncate((u >> 8) & 0xff))
-}
-
-fn push_f32_le(mut b: Bytes, sample: f32) {
-    let bits: u32 = float.to_bits32(sample)
-    list.push(mut b, int.truncate(bits & 0xff))
-    list.push(mut b, int.truncate((bits >> 8) & 0xff))
-    list.push(mut b, int.truncate((bits >> 16) & 0xff))
-    list.push(mut b, int.truncate((bits >> 24) & 0xff))
+    let narrow: i16 = int.narrow(clamped)
+    list.put_word_le(mut b, narrow)
 }
 
 fn read_f32_le(b: Bytes, byte_offset: u64) -> f64 {
@@ -76,10 +60,10 @@ fn synth_sine_f32(total_samples: u64, channels: u64) -> Bytes {
         let fi: f64 = float.from_int(i)
         let t = fi / 48000.0
         let left = float.narrow(std.float.sin(TWO_PI * 440.0 * t) * 0.5)
-        push_f32_le(mut out, left)
+        std.codec.put_f32(mut out, left)
         if channels == 2 {
             let right = float.narrow(std.float.sin(TWO_PI * 660.0 * t) * 0.5)
-            push_f32_le(mut out, right)
+            std.codec.put_f32(mut out, right)
         }
     }
     out

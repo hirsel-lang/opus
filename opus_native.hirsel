@@ -168,15 +168,8 @@ fn count(rc: i32) -> Result[u64, Error] {
     }
 }
 
-fn err_buffer() -> Bytes {
-    let mut b: Bytes = list.with_capacity(4)
-    list.fill(mut b, 4, 0)
-    b
-}
-
 fn read_err_code(b: Bytes) -> Error {
-    let raw: u32 = list.word_le(b, 0)
-    let code: i32 = int.truncate(raw)
+    let code: i32 = list.word_le(b, 0)
     if code < 0 {
         error_from_code(code)
     } else {
@@ -187,7 +180,7 @@ fn read_err_code(b: Bytes) -> Error {
 /// Creates a 48 kHz `OPUS_APPLICATION_VOIP` encoder for mono or stereo audio.
 pub fn encoder(f: Foreign[Opus], channels: Channels) -> Result[Encoder, Error] {
     let ch = channel_count(channels)
-    let mut err = err_buffer()
+    let mut err = b"\x00\x00\x00\x00"
     match native.encoder_create(f, int.narrow(ch), mut err) {
         None => Error(read_err_code(err)),
         Some(p) => match Encoder(f: f, p: p, channels: ch) {
@@ -203,7 +196,7 @@ pub fn encoder(f: Foreign[Opus], channels: Channels) -> Result[Encoder, Error] {
 /// Creates a 48 kHz Opus decoder for mono or stereo audio.
 pub fn decoder(f: Foreign[Opus], channels: Channels) -> Result[Decoder, Error] {
     let ch = channel_count(channels)
-    let mut err = err_buffer()
+    let mut err = b"\x00\x00\x00\x00"
     match native.decoder_create(f, int.narrow(ch), mut err) {
         None => Error(read_err_code(err)),
         Some(p) => match Decoder(f: f, p: p, channels: ch) {
@@ -268,21 +261,11 @@ pub fn encode_f32(mut enc: Encoder, pcm: Bytes, mut out: Bytes) -> Result[u64, E
 /// duration (which must be 2.5, 5, 10, 20, 40, or 60 ms). Returns the number
 /// of decoded samples per channel.
 pub fn decode(mut dec: Decoder, packet: Option[Bytes], mut pcm: Bytes) -> Result[u64, Error] {
-    match packet {
-        None => {
-            let samples = check_single_frame_bytes(list.len(pcm), dec.channels, 2)?
-            count(native.decode_plc_i16(dec.f, dec.p, int.narrow(dec.channels), int.narrow(samples),
-                mut pcm))
-        },
-        Some(pkt) => {
-            let max_samples = check_decode_buffer_bytes(list.len(pcm), dec.channels, 2)?
-            if list.len(pkt) == 0 {
-                return Error(InvalidPacket)
-            }
-            count(native.decode_i16(dec.f, dec.p, int.narrow(dec.channels), int.narrow(max_samples),
-                pkt, 0, mut pcm))
-        },
+    let loan = match packet {
+        Some(pkt) => Some(view pkt),
+        None => None,
     }
+    decode_view(mut dec, loan, mut pcm)
 }
 
 /// Zero-copy view variant of `decode` accepting an `Option[View[Bytes]]`.
@@ -319,21 +302,11 @@ pub fn decode_fec(mut dec: Decoder, next_packet: Bytes, mut pcm: Bytes) -> Resul
 /// Decodes one Opus packet (or PLC when `None`) into interleaved little-endian
 /// 32-bit float PCM. Returns the number of decoded samples per channel.
 pub fn decode_f32(mut dec: Decoder, packet: Option[Bytes], mut pcm: Bytes) -> Result[u64, Error] {
-    match packet {
-        None => {
-            let samples = check_single_frame_bytes(list.len(pcm), dec.channels, 4)?
-            count(native.decode_plc_f32(dec.f, dec.p, int.narrow(dec.channels), int.narrow(samples),
-                mut pcm))
-        },
-        Some(pkt) => {
-            let max_samples = check_decode_buffer_bytes(list.len(pcm), dec.channels, 4)?
-            if list.len(pkt) == 0 {
-                return Error(InvalidPacket)
-            }
-            count(native.decode_f32(dec.f, dec.p, int.narrow(dec.channels), int.narrow(max_samples),
-                pkt, 0, mut pcm))
-        },
+    let loan = match packet {
+        Some(pkt) => Some(view pkt),
+        None => None,
     }
+    decode_view_f32(mut dec, loan, mut pcm)
 }
 
 /// Zero-copy view variant of `decode_f32` accepting an `Option[View[Bytes]]`.
@@ -422,7 +395,7 @@ pub fn set_decoder_complexity(mut dec: Decoder, complexity: i32) -> Result[(), E
 
 /// Creates a DRED decoder with the model weights built into the archive.
 pub fn dred_decoder(f: Foreign[Opus]) -> Result[DredDecoder, Error] {
-    let mut err = err_buffer()
+    let mut err = b"\x00\x00\x00\x00"
     match native.dred_decoder_create(f, mut err) {
         None => Error(read_err_code(err)),
         Some(p) => match DredDecoder(f: f, p: p) {
@@ -437,7 +410,7 @@ pub fn dred_decoder(f: Foreign[Opus]) -> Result[DredDecoder, Error] {
 
 /// Allocates an empty DRED state for `dred_parse`.
 pub fn dred(f: Foreign[Opus]) -> Result[Dred, Error] {
-    let mut err = err_buffer()
+    let mut err = b"\x00\x00\x00\x00"
     match native.dred_alloc(f, mut err) {
         None => Error(read_err_code(err)),
         Some(p) => match Dred(f: f, p: p) {
@@ -460,7 +433,7 @@ pub fn dred_parse(dd: DredDecoder, mut state: Dred, packet: View[Bytes], max_sam
     if max_samples == 0 || max_samples > 49920 {
         return Error(BadArg)
     }
-    let mut end = err_buffer()
+    let mut end = b"\x00\x00\x00\x00"
     let available = count(native.dred_parse(dd.f, dd.p, state.p, packet, int.narrow(max_samples),
         mut end))?
     let raw: u32 = list.word_le(end, 0)
