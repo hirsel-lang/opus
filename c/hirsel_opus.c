@@ -1,18 +1,34 @@
 #include "native.h"
+#include "config.h"
 
 #include <limits.h>
 #include <opus.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 
-HIRSEL_ABI_TEXT
+// All loans in one call share an aligned area owned by this Wasm instance.
+uint32_t hopus_loan_area(uint32_t bytes)
+{
+    static void *loans;
+    static uint32_t capacity;
+    uint32_t needed = bytes == 0 ? 1 : bytes;
+    if (needed > capacity) {
+        void *next = realloc(loans, needed);
+        if (!next)
+            return 0;
+        loans = next;
+        capacity = needed;
+    }
+    return (uint32_t)(uintptr_t)loans;
+}
 
 #define HOPUS_SAMPLE_RATE 48000
 #define HOPUS_MAX_SINGLE_FRAME_SAMPLES 2880u
 #define HOPUS_MAX_DECODE_SAMPLES 5760u
 
-static void write_i32_le(uint8_t *out, uint64_t len, int32_t value)
+static void write_i32_le(uint8_t *out, uint32_t len, int32_t value)
 {
     if (len < 4) return;
     uint32_t bits = (uint32_t)value;
@@ -28,7 +44,7 @@ static int valid_single_frame_samples(uint32_t samples)
            samples == 960u || samples == 1920u || samples == 2880u;
 }
 
-void *hopus_encoder_create(int32_t channels, uint8_t *err_ptr, uint64_t err_len)
+void *hopus_encoder_create(int32_t channels, uint8_t *err_ptr, uint32_t err_len)
 {
     int err = OPUS_BAD_ARG;
     if (channels != 1 && channels != 2) {
@@ -50,7 +66,7 @@ void hopus_encoder_destroy(void *enc)
     opus_encoder_destroy((OpusEncoder *)enc);
 }
 
-void *hopus_decoder_create(int32_t channels, uint8_t *err_ptr, uint64_t err_len)
+void *hopus_decoder_create(int32_t channels, uint8_t *err_ptr, uint32_t err_len)
 {
     int err = OPUS_BAD_ARG;
     if (channels != 1 && channels != 2) {
@@ -72,8 +88,8 @@ void hopus_decoder_destroy(void *dec)
 }
 
 int32_t hopus_encode_i16(void *enc, uint32_t channels, uint32_t frame_samples,
-                         const uint8_t *pcm_ptr, uint64_t pcm_len,
-                         uint8_t *out_ptr, uint64_t out_len)
+                         const uint8_t *pcm_ptr, uint32_t pcm_len,
+                         uint8_t *out_ptr, uint32_t out_len)
 {
     if ((channels != 1u && channels != 2u) || !valid_single_frame_samples(frame_samples))
         return OPUS_BAD_ARG;
@@ -96,8 +112,8 @@ int32_t hopus_encode_i16(void *enc, uint32_t channels, uint32_t frame_samples,
 }
 
 int32_t hopus_encode_f32(void *enc, uint32_t channels, uint32_t frame_samples,
-                         const uint8_t *pcm_ptr, uint64_t pcm_len,
-                         uint8_t *out_ptr, uint64_t out_len)
+                         const uint8_t *pcm_ptr, uint32_t pcm_len,
+                         uint8_t *out_ptr, uint32_t out_len)
 {
     if ((channels != 1u && channels != 2u) || !valid_single_frame_samples(frame_samples))
         return OPUS_BAD_ARG;
@@ -120,8 +136,8 @@ int32_t hopus_encode_f32(void *enc, uint32_t channels, uint32_t frame_samples,
 }
 
 int32_t hopus_decode_i16(void *dec, uint32_t channels, uint32_t max_samples,
-                         const uint8_t *packet_ptr, uint64_t packet_len,
-                         int32_t fec, uint8_t *pcm_ptr, uint64_t pcm_len)
+                         const uint8_t *packet_ptr, uint32_t packet_len,
+                         int32_t fec, uint8_t *pcm_ptr, uint32_t pcm_len)
 {
     if ((channels != 1u && channels != 2u) || max_samples == 0 ||
         max_samples > HOPUS_MAX_DECODE_SAMPLES || (fec != 0 && fec != 1))
@@ -146,7 +162,7 @@ int32_t hopus_decode_i16(void *dec, uint32_t channels, uint32_t max_samples,
 }
 
 int32_t hopus_decode_plc_i16(void *dec, uint32_t channels, uint32_t frame_samples,
-                             uint8_t *pcm_ptr, uint64_t pcm_len)
+                             uint8_t *pcm_ptr, uint32_t pcm_len)
 {
     if ((channels != 1u && channels != 2u) || !valid_single_frame_samples(frame_samples))
         return OPUS_BAD_ARG;
@@ -168,8 +184,8 @@ int32_t hopus_decode_plc_i16(void *dec, uint32_t channels, uint32_t frame_sample
 }
 
 int32_t hopus_decode_f32(void *dec, uint32_t channels, uint32_t max_samples,
-                         const uint8_t *packet_ptr, uint64_t packet_len,
-                         int32_t fec, uint8_t *pcm_ptr, uint64_t pcm_len)
+                         const uint8_t *packet_ptr, uint32_t packet_len,
+                         int32_t fec, uint8_t *pcm_ptr, uint32_t pcm_len)
 {
     if ((channels != 1u && channels != 2u) || max_samples == 0 ||
         max_samples > HOPUS_MAX_DECODE_SAMPLES || (fec != 0 && fec != 1))
@@ -194,7 +210,7 @@ int32_t hopus_decode_f32(void *dec, uint32_t channels, uint32_t max_samples,
 }
 
 int32_t hopus_decode_plc_f32(void *dec, uint32_t channels, uint32_t frame_samples,
-                             uint8_t *pcm_ptr, uint64_t pcm_len)
+                             uint8_t *pcm_ptr, uint32_t pcm_len)
 {
     if ((channels != 1u && channels != 2u) || !valid_single_frame_samples(frame_samples))
         return OPUS_BAD_ARG;
@@ -254,11 +270,19 @@ int32_t hopus_set_dred_duration(void *enc, int32_t value)
 
 int32_t hopus_decoder_set_complexity(void *dec, int32_t value)
 {
+#ifndef ENABLE_DEEP_PLC
+    if (value >= 5 && value <= 10)
+        return OPUS_UNIMPLEMENTED;
+#endif
     return opus_decoder_ctl((OpusDecoder *)dec, OPUS_SET_COMPLEXITY((opus_int32)value));
 }
 
-void *hopus_dred_decoder_create(uint8_t *err_ptr, uint64_t err_len)
+void *hopus_dred_decoder_create(uint8_t *err_ptr, uint32_t err_len)
 {
+#ifndef ENABLE_DRED
+    write_i32_le(err_ptr, err_len, OPUS_UNIMPLEMENTED);
+    return NULL;
+#else
     int err = OPUS_ALLOC_FAIL;
     OpusDREDDecoder *dred_dec = opus_dred_decoder_create(&err);
     if (!dred_dec) {
@@ -267,6 +291,7 @@ void *hopus_dred_decoder_create(uint8_t *err_ptr, uint64_t err_len)
     }
     write_i32_le(err_ptr, err_len, OPUS_OK);
     return dred_dec;
+#endif
 }
 
 void hopus_dred_decoder_destroy(void *dred_dec)
@@ -274,7 +299,7 @@ void hopus_dred_decoder_destroy(void *dred_dec)
     opus_dred_decoder_destroy((OpusDREDDecoder *)dred_dec);
 }
 
-void *hopus_dred_alloc(uint8_t *err_ptr, uint64_t err_len)
+void *hopus_dred_alloc(uint8_t *err_ptr, uint32_t err_len)
 {
     int err = OPUS_ALLOC_FAIL;
     OpusDRED *dred = opus_dred_alloc(&err);
@@ -296,8 +321,8 @@ void hopus_dred_free(void *dred)
    number of samples of redundancy available before the packet's first sample
    (0 when the packet carries no DRED) and writes `dred_end` to `end_ptr`. */
 int32_t hopus_dred_parse(void *dred_dec, void *dred, const uint8_t *packet_ptr,
-                         uint64_t packet_len, uint32_t max_dred_samples,
-                         uint8_t *end_ptr, uint64_t end_len)
+                         uint32_t packet_len, uint32_t max_dred_samples,
+                         uint8_t *end_ptr, uint32_t end_len)
 {
     if (packet_len == 0 || packet_len > (uint64_t)INT32_MAX)
         return OPUS_INVALID_PACKET;
@@ -312,7 +337,7 @@ int32_t hopus_dred_parse(void *dred_dec, void *dred, const uint8_t *packet_ptr,
 }
 
 int32_t hopus_dred_decode_i16(void *dec, void *dred, uint32_t channels, uint32_t dred_offset,
-                              uint32_t frame_samples, uint8_t *pcm_ptr, uint64_t pcm_len)
+                              uint32_t frame_samples, uint8_t *pcm_ptr, uint32_t pcm_len)
 {
     if ((channels != 1u && channels != 2u) || !valid_single_frame_samples(frame_samples) ||
         dred_offset == 0 || dred_offset > (uint32_t)INT32_MAX)
@@ -337,7 +362,7 @@ int32_t hopus_dred_decode_i16(void *dec, void *dred, uint32_t channels, uint32_t
 }
 
 int32_t hopus_dred_decode_f32(void *dec, void *dred, uint32_t channels, uint32_t dred_offset,
-                              uint32_t frame_samples, uint8_t *pcm_ptr, uint64_t pcm_len)
+                              uint32_t frame_samples, uint8_t *pcm_ptr, uint32_t pcm_len)
 {
     if ((channels != 1u && channels != 2u) || !valid_single_frame_samples(frame_samples) ||
         dred_offset == 0 || dred_offset > (uint32_t)INT32_MAX)

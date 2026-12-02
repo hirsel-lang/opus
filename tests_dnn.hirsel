@@ -1,0 +1,261 @@
+// `frames` 20 ms mono frames of a chord on a 220 Hz fundamental: 440, 660 and 880 Hz.
+fn chord_i16(frames: u64) -> Bytes {
+    let mut out: Bytes = list.with_capacity(frames * 960 * 2)
+    for i in 0u64 .. frames * 960 {
+        let t: f64 = float.from_int(i)
+        let w = TWO_PI * t / 48000.0
+        let v = (std.float.sin(440.0 * w) + std.float.sin(660.0 * w) + std.float.sin(880.0 * w)) *
+            6000.0
+        push_i16_le(mut out, result.unwrap(float.to_int(float.round(v))))
+    }
+    out
+}
+
+// Per 20 ms frame and per tone (440, 660, 880 Hz), the distance in dB between the
+// power of `got` and of `want`: returns the largest and the mean of the 3 * frames
+// distances.
+fn chord_db_error(want: List[f64], got: List[f64], frames: u64) -> (f64, f64) {
+    let mut worst: f64 = 0.0
+    let mut total: f64 = 0.0
+    for k in 0u64 .. frames {
+        let w = list.slice(want, k * 960, k * 960 + 960)
+        let g = list.slice(got, k * 960, k * 960 + 960)
+        for hz in[440.0f64, 660.0f64, 880.0f64] {
+            let db = 10.0 * (std.float.ln((tone_power(g, hz) + 1.0) / (tone_power(w, hz) + 1.0)) /
+                LN_10)
+            let d = if float.lt(db, 0.0) {
+                0.0 - db
+            } else {
+                db
+            }
+            total += d
+            if float.gt(d, worst) {
+                worst = d
+            }
+        }
+    }
+    let cells: f64 = float.from_int(3 * frames)
+    (worst, total / cells)
+}
+
+/// Law 3b (DRED burst recovery): a 440 + 660 + 880 Hz chord is encoded with 200 ms of
+/// Deep REDundancy; packets 10..=14 are lost and recovered from packet 15's DRED, for
+/// both sample formats. Oracle (hand-derived from the input): in every lost 20 ms frame,
+/// the recovered power at each of the three tones is within 20 dB of the input's, and the
+/// mean distance over the 15 frame-tone cells is strictly below that of a decoder that
+/// conceals the same burst without DRED (which fades 25 dB or more by the third frame).
+/// Catches: OPUS_SET_DRED_DURATION not forwarded, an archive built without ENABLE_DRED
+/// (parse finds no redundancy), dred_parse leaving processing deferred, or the DRED
+/// state not reaching opus_decoder_dred_decode / _float (plain concealment instead).
+@test
+fn law_dred_recovery(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.Error] {
+    let mut enc = opus_native.encoder(f, Mono)?
+    let mut dec = opus_native.decoder(f, Mono)?
+    opus_native.set_dred_duration(mut enc, opus_native.DRED_MAX_DURATION_FRAMES)?
+    match opus_native.set_dred_duration(mut enc, opus_native.DRED_MAX_DURATION_FRAMES + 1) {
+        Error(BadArg) => {},
+        _ => fail("DRED duration past DRED_MAX_FRAMES not rejected as BadArg"),
+    }
+    opus_native.set_decoder_complexity(mut dec, 10)?
+    match opus_native.set_decoder_complexity(mut dec, 11) {
+        Error(BadArg) => {},
+        _ => fail("decoder complexity 11 not rejected as BadArg"),
+    }
+    let input = chord_i16(20)
+    let (got16, got32, plc, _) = recover_dred_burst(f, input)?
+    let want = bytes_to_f64_i16(list.slice(input, 10 * 960 * 2, 15 * 960 * 2))
+    let (_, plc_mean) = chord_db_error(want, plc, 5)
+    for got in[got16, got32] {
+        let (worst, mean) = chord_db_error(want, got, 5)
+        if !float.le(worst, 20.0) || !float.lt(mean, plc_mean) {
+            let mut why = "DRED burst recovery misses the chord: worst dB "
+            std.float.push_f64(mut why, worst)
+            string.push(mut why, ", mean dB ")
+            std.float.push_f64(mut why, mean)
+            string.push(mut why, ", concealment mean dB ")
+            std.float.push_f64(mut why, plc_mean)
+            fail(take why)
+        }
+    }
+    Ok(())
+}
+
+fn recover_dred_burst(f: Foreign[opus_native.Opus], input: Bytes) -> Result[(List[f64], List[f64],
+    List[f64], u64), opus_native.Error] {
+    let mut enc = opus_native.encoder(f, Mono)?
+    opus_native.set_bitrate(mut enc, 32000)?
+    opus_native.set_packet_loss_percent(mut enc, 20)?
+    opus_native.set_dred_duration(mut enc, 20)?
+    let lookahead = opus_native.lookahead(mut enc)?
+    let frame_bytes = 960 * 2u64
+    let mut pkts: List[Bytes] = list.new()
+    let mut pkt_buf = zero_bytes(1500)
+    for fi in 0u64 .. 20 {
+        let start = fi * frame_bytes
+        let n = opus_native.encode(mut enc, list.slice(input, start, start + frame_bytes),
+            mut pkt_buf)?
+        let mut p: Bytes = list.with_capacity(n)
+        list.append(mut p, list.slice(pkt_buf, 0, n))
+        list.push(mut pkts, take p)
+    }
+    let dd = opus_native.dred_decoder(f)?
+    let mut state = opus_native.dred(f)?
+    let span = opus_native.dred_parse(dd, mut state, view pkts[15], 10 * 960)?
+    if span.available < 5 * 960 {
+        fail("packet 15 carries less than 100 ms of DRED")
+    }
+    let mut dec_i16 = opus_native.decoder(f, Mono)?
+    let mut dec_f32 = opus_native.decoder(f, Mono)?
+    let mut dec_plc = opus_native.decoder(f, Mono)?
+    let mut pcm16 = zero_bytes(960 * 2)
+    let mut pcm32 = zero_bytes(960 * 4)
+    for fi in 0u64 .. 10 {
+        let _ = opus_native.decode_view(mut dec_i16, Some(view pkts[fi]), mut pcm16)?
+        let _ = opus_native.decode_view_f32(mut dec_f32, Some(view pkts[fi]), mut pcm32)?
+        let _ = opus_native.decode_view(mut dec_plc, Some(view pkts[fi]), mut pcm16)?
+    }
+    let mut got16: List[f64] = list.with_capacity(5 * 960)
+    let mut got32: List[f64] = list.with_capacity(5 * 960)
+    let mut plc: List[f64] = list.with_capacity(5 * 960)
+    for fi in 10u64 .. 15 {
+        let offset = (15 - fi) * 960
+        if opus_native.decode_dred(mut dec_i16, state, offset, mut pcm16)? != 960 ||
+            opus_native.decode_dred_f32(mut dec_f32, state, offset, mut pcm32)? != 960 {
+            fail("DRED decode did not return a full 960-sample frame")
+        }
+        list.append(mut got16, bytes_to_f64_i16(pcm16))
+        for v in bytes_to_f64_f32(pcm32) {
+            list.push(mut got32, v * 32768.0)
+        }
+        let _ = opus_native.decode(mut dec_plc, None, mut pcm16)?
+        list.append(mut plc, bytes_to_f64_i16(pcm16))
+    }
+    Ok((take got16, take got32, take plc, lookahead))
+}
+
+// Wake the voiced decoder at 100 Hz, then ramp by 50 Hz per packet. Adjacent
+// packets have overlapping harmonics but distinct spectra.
+fn chirp_i16() -> Bytes {
+    let mut out: Bytes = list.with_capacity(20 * 960 * 2)
+    let mut phase = 0.0f64
+    for i in 0u64 .. 20 * 960 {
+        let ramp: f64 = float.from_int(order.max(i, 8 * 960) - 8 * 960)
+        let hz = 100.0 + 50.0 * ramp / 960.0
+        phase += TWO_PI * hz / 48000.0
+        let v = 8000.0 * std.float.sin(phase) + 6000.0 * std.float.sin(2.0 * phase) + 4000.0 *
+            std.float.sin(3.0 * phase)
+        push_i16_le(mut out, result.unwrap(float.to_int(float.round(v))))
+    }
+    take out
+}
+
+fn packet_spectrum(samples: List[f64]) -> List[f64] {
+    let n = list.len(samples)
+    let width: f64 = float.from_int(n - 1)
+    let mut windowed: List[f64] = list.with_capacity(n)
+    for i in 0u64 .. n {
+        let t: f64 = float.from_int(i)
+        list.push(mut windowed, samples[i] * (0.5 - 0.5 * std.float.cos(TWO_PI * t / width)))
+    }
+    let mut spectrum: List[f64] = list.with_capacity(60)
+    let mut energy = 0.0f64
+    for bin in 0u64 .. 60 {
+        let hz: f64 = float.from_int(100 + 25 * bin)
+        let power = tone_power(windowed, hz)
+        energy += power
+        list.push(mut spectrum, float.sqrt(power))
+    }
+    if !float.gt(energy, 0.0) {
+        fail("DRED alignment spectrum has no energy")
+    }
+    let norm = float.sqrt(energy)
+    for bin in 0u64 .. 60 {
+        spectrum[bin] /= norm
+    }
+    take spectrum
+}
+
+fn spectral_correlation(a: List[f64], b: List[f64]) -> f64 {
+    let mut sum = 0.0f64
+    for bin in 0u64 .. list.len(a) {
+        sum += a[bin] * b[bin]
+    }
+    sum
+}
+
+/// Each lost packet must peak at zero packet lag against the original chirp
+/// after codec lookahead. DRED synthesizes a new waveform, so correlate
+/// normalized spectra to compare alignment independently of phase and gain.
+@test
+fn law_dred_packet_alignment(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.Error] {
+    let input = chirp_i16()
+    let (got16, got32, _, lookahead) = recover_dred_burst(f, input)?
+    if lookahead > 960 {
+        fail("codec lookahead exceeds the alignment fixture's guard packet")
+    }
+    let orig = bytes_to_f64_i16(input)
+    let mut reference: List[List[f64]] = list.with_capacity(7)
+    for packet in 9u64 .. 16 {
+        let start = packet * 960 - lookahead
+        let spectrum = packet_spectrum(list.slice(orig, start + 120, start + 960))
+        list.push(mut reference, take spectrum)
+    }
+    for got in[got16, got32] {
+        for packet in 0u64 .. 5 {
+            let start = packet * 960
+            let spectrum = packet_spectrum(list.slice(got, start + 120, start + 960))
+            let own = spectral_correlation(spectrum, reference[packet + 1])
+            for candidate in 0u64 .. 7 {
+                if candidate != packet + 1 && !float.gt(own, spectral_correlation(spectrum,
+                    reference[candidate])) {
+                    fail("DRED packet correlation peaks at a nonzero lag")
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Law 3c (decoder complexity selects OSCE): the same wideband SILK stream decodes at
+/// complexity 0, at `DECODER_COMPLEXITY_LACE` and at `DECODER_COMPLEXITY_NOLACE`; both
+/// enhanced outputs differ from complexity 0 and from each other.
+/// Catches: OPUS_SET_COMPLEXITY not forwarded to the decoder, an archive built without
+/// ENABLE_OSCE (enhancement silently off), or both levels selecting the same model.
+@test
+fn law_decoder_complexity_runs_lace_and_nolace(f: Foreign[opus_native.Opus]) -> Result[(),
+    opus_native.Error] {
+    let mut enc = opus_native.encoder(f, Mono)?
+    opus_native.set_bitrate(mut enc, 16000)?
+    let input = chord_i16(10)
+    let frame_bytes = 960 * 2u64
+    let mut d0 = opus_native.decoder(f, Mono)?
+    let mut d6 = opus_native.decoder(f, Mono)?
+    let mut d7 = opus_native.decoder(f, Mono)?
+    opus_native.set_decoder_complexity(mut d6, opus_native.DECODER_COMPLEXITY_LACE)?
+    opus_native.set_decoder_complexity(mut d7, opus_native.DECODER_COMPLEXITY_NOLACE)?
+    let mut pkt_buf = zero_bytes(1500)
+    let mut p0 = zero_bytes(frame_bytes)
+    let mut p6 = zero_bytes(frame_bytes)
+    let mut p7 = zero_bytes(frame_bytes)
+    let mut lace_differs = false
+    let mut nolace_differs = false
+    let mut models_differ = false
+    for fi in 0u64 .. 10 {
+        let start = fi * frame_bytes
+        let n = opus_native.encode(mut enc, list.slice(input, start, start + frame_bytes),
+            mut pkt_buf)?
+        let pkt = list.slice(pkt_buf, 0, n)
+        if opus_native.decode_view(mut d0, Some(pkt), mut p0)? != 960 || opus_native.decode_view(
+            mut d6, Some(pkt), mut p6)? != 960 || opus_native.decode_view(mut d7, Some(pkt),
+            mut p7)? != 960 {
+            fail("decode at some complexity did not return a full frame")
+        }
+        lace_differs = lace_differs || p6 != p0
+        nolace_differs = nolace_differs || p7 != p0
+        models_differ = models_differ || p6 != p7
+    }
+    if !lace_differs || !nolace_differs || !models_differ {
+        fail("LACE / NoLACE complexity did not change decoded output")
+    }
+    Ok(())
+}

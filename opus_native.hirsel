@@ -1,4 +1,4 @@
-/// Native libopus 1.5.2 VoIP encoder and decoder at 48 kHz (mono or stereo).
+/// Contained libopus 1.5.2 VoIP encoder and decoder at 48 kHz (mono or stereo).
 pub opaque type Opus {}
 
 pub opaque type EncoderHandle {}
@@ -41,7 +41,7 @@ pub type Error =
     | AllocFail
     | Unknown(i32)
 
-pub opaque resource type Encoder: send {
+pub opaque resource type Encoder {
     f: Foreign[Opus],
     p: foreign.Ptr[EncoderHandle],
     channels: u64
@@ -49,7 +49,7 @@ pub opaque resource type Encoder: send {
     native.encoder_destroy(e.f, e.p)
 }
 
-pub opaque resource type Decoder: send {
+pub opaque resource type Decoder {
     f: Foreign[Opus],
     p: foreign.Ptr[DecoderHandle],
     channels: u64
@@ -59,7 +59,7 @@ pub opaque resource type Decoder: send {
 
 /// Deep REDundancy (DRED) decoder: holds the RDO-VAE decoder model that turns a
 /// packet's DRED extension into acoustic features.
-pub opaque resource type DredDecoder: send {
+pub opaque resource type DredDecoder {
     f: Foreign[Opus],
     p: foreign.Ptr[DredDecoderHandle]
 } drop(d) {
@@ -67,7 +67,7 @@ pub opaque resource type DredDecoder: send {
 }
 
 /// The redundancy parsed from one packet, ready for `decode_dred`.
-pub opaque resource type Dred: send {
+pub opaque resource type Dred {
     f: Foreign[Opus],
     p: foreign.Ptr[DredHandle]
 } drop(d) {
@@ -393,7 +393,7 @@ pub fn set_decoder_complexity(mut dec: Decoder, complexity: i32) -> Result[(), E
     status(native.decoder_set_complexity(dec.f, dec.p, complexity))
 }
 
-/// Creates a DRED decoder with the model weights built into the archive.
+/// Creates a DRED decoder with the model weights built into the module.
 pub fn dred_decoder(f: Foreign[Opus]) -> Result[DredDecoder, Error] {
     let mut err = b"\x00\x00\x00\x00"
     match native.dred_decoder_create(f, mut err) {

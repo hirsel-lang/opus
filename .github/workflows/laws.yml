@@ -48,8 +48,7 @@ jobs:
           hirsel fmt --check --signatures .
           hirsel check . --frozen
           hirsel audit . --frozen
-          hirsel test . --locked --rerun --test-timeout 300 \
-            --grant Foreign=hirsel.ai/opus_native@1/opus_native/Opus
+          hirsel test . --locked --rerun --test-timeout 300
           hirsel pack . --frozen -o "$RUNNER_TEMP/opus_native.hpkg"
       - name: Run full 12-vector RFC 8251 conformance suite
         run: scripts/test-rfc8251.sh "$RUNNER_TEMP/rfc8251"
@@ -80,8 +79,7 @@ jobs:
           hirsel fmt --check --signatures .
           hirsel check . --frozen
           hirsel audit . --frozen
-          hirsel test . --locked --rerun --test-timeout 300 \
-            --grant Foreign=hirsel.ai/opus_native@1/opus_native/Opus
+          hirsel test . --locked --rerun --test-timeout 300
           hirsel pack . --frozen -o "$RUNNER_TEMP/opus_native.hpkg"
       - name: Run full 12-vector RFC 8251 conformance suite
         run: scripts/test-rfc8251.sh "$RUNNER_TEMP/rfc8251"

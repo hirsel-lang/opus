@@ -44,16 +44,14 @@ ws="$work/ws"
 rm -rf "$ws"
 mkdir -p "$ws/opus_native" "$ws/runner"
 cp "$repo/hirsel.hcfg" "$repo/opus_native.hirsel" "$repo/native.hirsel" \
-    "$repo/tests.hirsel" "$repo/tests_vectors.hirsel" "$ws/opus_native/"
+    "$repo/tests.hirsel" "$repo/tests_vectors.hirsel" "$repo/tests_dnn.hirsel" \
+    "$repo/tests_standard.hirsel" "$ws/opus_native/"
 cp -R "$repo/native" "$ws/opus_native/native"
 cp "$repo/scripts/rfc8251_decode/hirsel.hcfg" "$repo/scripts/rfc8251_decode/main.hirsel" "$ws/runner/"
 printf 'pkg_v1.Workspace(members: ["opus_native", "runner"])\n' > "$ws/hirsel.hcfg"
 
 "$compiler" lock "$ws" >/dev/null
-"$compiler" run "$ws/runner" --frozen \
-    --grant Foreign=hirsel.ai/opus_native@1/opus_native/Opus \
-    --dir "$stage" \
-    --grant Stdout
+(cd "$stage" && "$compiler" run "$ws/runner" --frozen)
 
 min_q=100.0
 for n in 01 02 03 04 05 06 07 08 09 10 11 12; do

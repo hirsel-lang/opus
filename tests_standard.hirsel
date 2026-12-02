@@ -1,0 +1,21 @@
+@test
+fn law_neural_tools_refuse_without_weights(f: Foreign[opus_native.Opus]) -> Result[(),
+    opus_native.Error] {
+    let mut enc = opus_native.encoder(f, Mono)?
+    let mut dec = opus_native.decoder(f, Mono)?
+    let Error(Unimplemented) = opus_native.set_dred_duration(mut enc, 20) else {
+        fail("standard Opus accepted DRED encoding")
+    }
+    let Error(Unimplemented) = opus_native.dred_decoder(f) else {
+        fail("standard Opus opened a DRED decoder")
+    }
+    let Error(Unimplemented) = opus_native.dred(f) else {
+        fail("standard Opus allocated DRED state")
+    }
+    for complexity in opus_native.DECODER_COMPLEXITY_DEEP_PLC .. 11 {
+        let Error(Unimplemented) = opus_native.set_decoder_complexity(mut dec, complexity) else {
+            fail("standard Opus accepted a neural decoder complexity")
+        }
+    }
+    Ok(())
+}
