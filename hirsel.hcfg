@@ -20,16 +20,19 @@ pkg_v1.Package(
     foreign: Some([
         ("native", Native(
             symbols: "hopus_",
+            thread: Some(Any),
             archives: [
                 ArchiveFile(
                     target: "x86_64-unknown-linux-gnu",
                     file: "native/x86_64-unknown-linux-gnu/libhirsel_opus_native.a",
-                    sha256: "97dbb3c42a1f97cb6c68655439ca7a66a072e554c497cec92f25a2d7e8c1a86a",
+                    sha256: "4f0970f77e9ec76be7ff7a0c917eccbc0e7e03ca9d84941b4a2cafc18aff8341",
+                    system: None,
                 ),
                 ArchiveFile(
                     target: "aarch64-apple-darwin",
                     file: "native/aarch64-apple-darwin/libhirsel_opus_native.a",
-                    sha256: "89b816695fd115286aa518212c3f916ffb2eb9af343913d4215a5fe012a43a16",
+                    sha256: "e7dc427fc58cc1b90078f2b4a817fbe076f36d49f8495d544dd3a026586cb201",
+                    system: None,
                 ),
             ],
         )),
