@@ -42,13 +42,14 @@ cp "$vec_dir"/testvector*.bit "$stage/"
 
 ws="$work/ws"
 rm -rf "$ws"
-mkdir -p "$ws/opus_native" "$ws/runner"
-cp "$repo/hirsel.hcfg" "$repo/opus_native.hirsel" "$repo/native.hirsel" \
-    "$repo/tests.hirsel" "$repo/tests_vectors.hirsel" "$repo/tests_dnn.hirsel" \
-    "$repo/tests_standard.hirsel" "$ws/opus_native/"
-cp -R "$repo/native" "$ws/opus_native/native"
+mkdir -p "$ws/runner"
+cp "$repo/opus_native.hirsel" "$repo/native.hirsel" \
+    "$repo/tests.hirsel" "$repo/tests_vectors.hirsel" \
+    "$repo/tests_standard.hirsel" "$ws/"
+cp -R "$repo/native" "$ws/native"
+cp -R "$repo/opus_dnn" "$ws/opus_dnn"
 cp "$repo/scripts/rfc8251_decode/hirsel.hcfg" "$repo/scripts/rfc8251_decode/main.hirsel" "$ws/runner/"
-printf 'pkg_v1.Workspace(members: ["opus_native", "runner"])\n' > "$ws/hirsel.hcfg"
+sed 's/"opus_dnn"/"opus_dnn", "runner"/' "$repo/hirsel.hcfg" > "$ws/hirsel.hcfg"
 
 "$compiler" lock "$ws" >/dev/null
 (cd "$stage" && "$compiler" run "$ws/runner" --frozen)

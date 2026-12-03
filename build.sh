@@ -1,20 +1,25 @@
 #!/bin/bash
-# Rebuild the Opus guest from the pinned Xiph release.
+# Rebuild the Contained Opus WebAssembly guests from the pinned Xiph release.
+# Usage: ./build.sh [standard|dnn|all] [-- <extra hirsel inspect args>]
 set -euo pipefail
 cd "$(dirname "$0")"
 compiler=${HIRSEL:-hirsel}
 zig=${ZIG:-zig}
 objcopy=${LLVM_OBJCOPY:-llvm-objcopy}
-features=()
-test_source=tests_standard.hirsel
+
+mode=all
 case ${1:-} in
-    --dnn) features=(--enable-dred --enable-osce); test_source=tests_dnn.hirsel; shift ;;
+    standard|dnn|all) mode=$1; shift ;;
+    --dnn) mode=dnn; shift ;;
 esac
+if [[ ${1:-} == -- ]]; then
+    shift
+fi
+extra_args=("$@")
+
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
-"$compiler" inspect . --foreign-header hirsel.ai/opus_native@1/native "$@" > "$stage/native.h"
-"$compiler" inspect . --foreign-abi hirsel.ai/opus_native@1/native "$@" > "$stage/abi.txt"
 archive="$stage/opus-1.5.2.tar.gz"
 if [[ -n ${OPUS_TARBALL:-} ]]; then
     cp "$OPUS_TARBALL" "$archive"
@@ -24,32 +29,71 @@ else
 fi
 printf '%s  %s\n' 65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1 "$archive" |
     sha256sum --check --strict -
-tar -xf "$archive" -C "$stage"
+
 root=$PWD
-opus="$stage/opus-1.5.2"
 flags=(-O2 -msimd128 -ffp-contract=off -DNDEBUG "-ffile-prefix-map=$stage=.")
-(
-    cd "$opus"
-    CC="$zig cc -target wasm32-wasi" AR="$zig ar" RANLIB="$zig ranlib" CFLAGS="${flags[*]}" \
-        ./configure --host=wasm32-unknown-wasi --disable-shared --disable-rtcd \
-        --disable-intrinsics --disable-doc --disable-extra-programs "${features[@]}"
-    make -j "${HIRSEL_JOBS:-2}" libopus.la
-)
-exports=(--export=hopus_loan_area)
-while IFS= read -r name; do
-    exports+=("--export=hopus_$name")
-done < <(sed -n 's/^pub fn \([a-z_0-9]*\)(.*/\1/p' native.hirsel)
-for i in "${!exports[@]}"; do exports[i]="-Wl,${exports[i]}"; done
-"$zig" cc -target wasm32-wasi "${flags[@]}" -mexec-model=reactor -std=c11 -Wno-unused-command-line-argument \
-    -I "$stage" -I "$opus" -I "$opus/include" "$root/c/hirsel_opus.c" "$opus/.libs/libopus.a" \
-    -Wl,--strip-all -Wl,-z,stack-size=524288 "${exports[@]}" -o "$stage/opus.wasm"
-"$objcopy" --add-section="hirsel_abi=$stage/abi.txt" "$stage/opus.wasm"
-pin=$(sha256sum "$stage/opus.wasm" | cut -d' ' -f1)
-awk -v pin="$pin" -v test_source="$test_source" '
-    { sub(/tests_(dnn|standard)[.]hirsel/, test_source) }
-    /^[[:space:]]*sha256: "[0-9a-f]+",$/ { sub(/"[0-9a-f]+"/, "\"" pin "\""); ++pins }
-    { print }
-    END { if (pins != 1) exit 1 }
-' hirsel.hcfg > "$stage/hirsel.hcfg"
-cp "$stage/opus.wasm" native/opus.wasm
-cp "$stage/hirsel.hcfg" hirsel.hcfg
+
+build_variant() {
+    local variant=$1
+    local pkg_dir=$2
+    local foreign_mod=$3
+    local prefix=$4
+    local out_wasm=$5
+    local manifest=$6
+    shift 6
+    local features=("$@")
+
+    local vstage="$stage/$variant"
+    mkdir -p "$vstage"
+    tar -xf "$archive" -C "$vstage"
+    local opus="$vstage/opus-1.5.2"
+
+    mkdir -p "$(dirname "$out_wasm")"
+    if [[ ! -f $out_wasm ]]; then
+        : > "$out_wasm"
+    fi
+    "$compiler" inspect "$pkg_dir" --foreign-header "$foreign_mod" "${extra_args[@]}" > "$vstage/native.h"
+    "$compiler" inspect "$pkg_dir" --foreign-abi "$foreign_mod" "${extra_args[@]}" > "$vstage/abi.txt"
+
+    (
+        cd "$opus"
+        CC="$zig cc -target wasm32-wasi" AR="$zig ar" RANLIB="$zig ranlib" CFLAGS="${flags[*]}" \
+            ./configure --host=wasm32-unknown-wasi --disable-shared --disable-rtcd \
+            --disable-intrinsics --disable-doc --disable-extra-programs "${features[@]}"
+        make -j "${HIRSEL_JOBS:-2}" libopus.la
+    )
+
+    local exports=("--export=${prefix}loan_area")
+    while IFS= read -r name; do
+        exports+=("--export=${prefix}${name}")
+    done < <(sed -n 's/^pub fn \([a-z_0-9]*\)(.*/\1/p' "$pkg_dir/native.hirsel")
+    for i in "${!exports[@]}"; do exports[i]="-Wl,${exports[i]}"; done
+
+    "$zig" cc -target wasm32-wasi "${flags[@]}" -mexec-model=reactor -std=c11 \
+        -Wno-unused-command-line-argument "-DHOPUS_PREFIX=$prefix" \
+        -I "$vstage" -I "$opus" -I "$opus/include" \
+        "$root/c/hirsel_opus.c" "$opus/.libs/libopus.a" \
+        -Wl,--strip-all -Wl,-z,stack-size=524288 "${exports[@]}" -o "$vstage/out.wasm"
+    "$objcopy" --add-section="hirsel_abi=$vstage/abi.txt" "$vstage/out.wasm"
+    local pin
+    pin=$(sha256sum "$vstage/out.wasm" | cut -d' ' -f1)
+    awk -v pin="$pin" '
+        /^[[:space:]]*sha256: "[0-9a-f]+",$/ { sub(/"[0-9a-f]+"/, "\"" pin "\""); ++pins }
+        { print }
+        END { if (pins != 1) exit 1 }
+    ' "$manifest" > "$vstage/hirsel.hcfg"
+    cp "$vstage/out.wasm" "$out_wasm"
+    cp "$vstage/hirsel.hcfg" "$manifest"
+    printf 'built %s: %s (%s bytes)\n' "$variant" "$pin" "$(wc -c < "$out_wasm")"
+}
+
+if [[ $mode == standard || $mode == all ]]; then
+    build_variant standard . "hirsel.ai/opus_native@1/native" "hopus_" \
+        "native/opus.wasm" "hirsel.hcfg"
+fi
+
+if [[ $mode == dnn || $mode == all ]]; then
+    build_variant dnn opus_dnn "hirsel.ai/opus_dnn@1/native" "hopusdnn_" \
+        "opus_dnn/native/opus_dnn.wasm" "opus_dnn/hirsel.hcfg" \
+        --enable-dred --enable-osce
+fi

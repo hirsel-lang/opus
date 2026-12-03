@@ -2,6 +2,12 @@
 version = 2
 
 [[package]]
+id = "hirsel.ai/opus_dnn@1"
+version = "1.0.0"
+source = "member:opus_dnn"
+edges = ["std@1"]
+
+[[package]]
 id = "hirsel.ai/opus_native@1"
 version = "1.1.0"
 source = "member:."

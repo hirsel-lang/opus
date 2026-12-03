@@ -1,0 +1,21 @@
+# Third-Party Notices
+
+This repository redistributes compiled WebAssembly modules built from upstream
+libopus and includes the upstream RFC 8251 comparison utility source.
+
+## libopus 1.5.2
+
+- **Source:** https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
+- **Copyright:** Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic,
+  Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell,
+  Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon
+- **License:** BSD-3-Clause (full text in [`COPYING.opus`](COPYING.opus))
+- **Patent licenses:** Royalty-free Opus patent licenses documented in
+  [`COPYING.opus`](COPYING.opus) (IETF IPR 1524, 1914, and 1526).
+- **Artifacts covered:**
+  - `native/opus.wasm` (standard libopus 1.5.2 WebAssembly SIMD128 module)
+  - `opus_dnn/native/opus_dnn.wasm` (libopus 1.5.2 WebAssembly SIMD128 module
+    built with `--enable-dred --enable-osce`, including Xiph's bundled DRED
+    and OSCE neural model weights)
+  - `scripts/opus_compare.c` (Xiph RFC 8251 perceptual comparison utility,
+    BSD-3-Clause)

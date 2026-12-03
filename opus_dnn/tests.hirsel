@@ -1,0 +1,814 @@
+// Laws for hirsel.ai/opus_dnn.
+// Each law names the exact bug class it catches.
+const PI: f64 = 3.14159265358979323846
+
+const TWO_PI: f64 = 6.28318530717958647692
+
+const LN_10: f64 = 2.30258509299404568402
+
+const LN_1_13: f64 = 0.12221763272424911
+
+fn zero_bytes(size: u64) -> Bytes {
+    let mut b: Bytes = list.with_capacity(size)
+    list.fill(mut b, size, 0)
+    b
+}
+
+fn read_i16_le(b: Bytes, byte_offset: u64) -> i32 {
+    let sample: i16 = list.word_le(b, byte_offset)
+    int.widen(sample)
+}
+
+fn push_i16_le(mut b: Bytes, sample: i32) {
+    let clamped = if sample > 32767 {
+        32767i32
+    } else if sample < -32768 {
+        -32768i32
+    } else {
+        sample
+    }
+    let narrow: i16 = int.narrow(clamped)
+    list.put_word_le(mut b, narrow)
+}
+
+fn read_f32_le(b: Bytes, byte_offset: u64) -> f64 {
+    let bits: u32 = list.word_le(b, byte_offset)
+    float.widen(float.from_bits32(bits))
+}
+
+fn synth_sine_i16(total_samples: u64, channels: u64) -> Bytes {
+    let mut out: Bytes = list.with_capacity(total_samples * channels * 2)
+    for i in 0u64 .. total_samples {
+        let fi: f64 = float.from_int(i)
+        let t = fi / 48000.0
+        let left = std.float.sin(TWO_PI * 440.0 * t) * 16384.0
+        let l_i32: i32 = result.unwrap(float.to_int(float.round(left)))
+        push_i16_le(mut out, l_i32)
+        if channels == 2 {
+            // Distinct 660 Hz tone on right channel catches L/R swap or mono collapse.
+            let right = std.float.sin(TWO_PI * 660.0 * t) * 16384.0
+            let r_i32: i32 = result.unwrap(float.to_int(float.round(right)))
+            push_i16_le(mut out, r_i32)
+        }
+    }
+    out
+}
+
+fn synth_sine_f32(total_samples: u64, channels: u64) -> Bytes {
+    let mut out: Bytes = list.with_capacity(total_samples * channels * 4)
+    for i in 0u64 .. total_samples {
+        let fi: f64 = float.from_int(i)
+        let t = fi / 48000.0
+        let left = float.narrow(std.float.sin(TWO_PI * 440.0 * t) * 0.5)
+        std.codec.put_f32(mut out, left)
+        if channels == 2 {
+            let right = float.narrow(std.float.sin(TWO_PI * 660.0 * t) * 0.5)
+            std.codec.put_f32(mut out, right)
+        }
+    }
+    out
+}
+
+// Hand-derived SNR oracle: skips warmup frames, aligns by searching the causal
+// codec delay window [0 .. max_lag] around OPUS_GET_LOOKAHEAD to account for
+// SILK/Hybrid filter group delay, and returns 10 * log10(signal / error) dB.
+fn best_aligned_snr_db(orig: List[f64], dec: List[f64], channels: u64, skip_samples: u64,
+    max_lag: u64) -> f64 {
+    let total = list.len(orig) / channels
+    let end = total - max_lag
+    let mut best_snr: f64 = -1000.0
+    for lag in 0u64 .. max_lag + 1 {
+        let mut sig_e: f64 = 0.0
+        let mut err_e: f64 = 0.0
+        for i in skip_samples .. end {
+            for c in 0u64 .. channels {
+                let x = orig[i * channels + c]
+                let y = dec[(i + lag) * channels + c]
+                let d = x - y
+                sig_e += x * x
+                err_e += d * d
+            }
+        }
+        let snr: f64 = if float.le(err_e, 1.0e-18) {
+            120.0
+        } else {
+            10.0 * (std.float.ln(sig_e / err_e) / LN_10)
+        }
+        if float.gt(snr, best_snr) {
+            best_snr = snr
+        }
+    }
+    best_snr
+}
+
+fn bytes_to_f64_i16(b: Bytes) -> List[f64] {
+    let n = list.len(b) / 2
+    let mut out: List[f64] = list.with_capacity(n)
+    for i in 0u64 .. n {
+        let v: f64 = float.from_int(read_i16_le(b, i * 2))
+        list.push(mut out, v)
+    }
+    out
+}
+
+fn bytes_to_f64_f32(b: Bytes) -> List[f64] {
+    let n = list.len(b) / 4
+    let mut out: List[f64] = list.with_capacity(n)
+    for i in 0u64 .. n {
+        list.push(mut out, read_f32_le(b, i * 4))
+    }
+    out
+}
+
+/// Law 1a (i16 round trip): encodes and decodes a synthesized 440 Hz sine wave
+/// (mono, plus 440 Hz / 660 Hz stereo) across 30 x 20 ms frames at 64 kbps VoIP.
+/// Hand-derived oracle: SNR >= 20.0 dB (RMS error < 10% of signal amplitude).
+/// Catches: broken i16 PCM framing/endianness/channel interleaving, L/R swap or
+/// mono collapse, silent/zeroed output, or corrupted encoder/decoder state.
+@test
+fn law_round_trip_sine_440hz_i16(f: Foreign[opus_dnn.Opus]) -> Result[(), opus_dnn.Error] {
+    let frames = 30u64
+    let frame_samples = 960u64
+    let total_samples = frames * frame_samples
+    for ch_idx in 0u64 .. 2 {
+        let (channels_enum, ch): (opus_dnn.Channels, u64) = if ch_idx == 0 {
+            (Mono, 1)
+        } else {
+            (Stereo, 2)
+        }
+        let mut enc = opus_dnn.encoder(f, channels_enum)?
+        opus_dnn.set_bitrate(mut enc, 64000)?
+        opus_dnn.set_complexity(mut enc, 8)?
+        let lookahead = opus_dnn.lookahead(mut enc)?
+        if lookahead == 0 || lookahead > 960 {
+            fail("unexpected VoIP encoder lookahead outside (0, 960]")
+        }
+        let mut dec = opus_dnn.decoder(f, channels_enum)?
+        let input = synth_sine_i16(total_samples, ch)
+        let frame_bytes = frame_samples * ch * 2
+        let mut pkt_buf = zero_bytes(1500)
+        let mut pcm_buf = zero_bytes(frame_bytes)
+        let mut decoded_all: Bytes = list.with_capacity(total_samples * ch * 2)
+        for fi in 0u64 .. frames {
+            let start = fi * frame_bytes
+            let n = opus_dnn.encode(mut enc, list.slice(input, start, start + frame_bytes),
+                mut pkt_buf)?
+            if n == 0 || n > 1500 {
+                fail("encoded packet size out of bounds")
+            }
+            let mut pkt_copy: Bytes = list.with_capacity(n)
+            list.append(mut pkt_copy, list.slice(pkt_buf, 0, n))
+            let got = opus_dnn.decode(mut dec, Some(take pkt_copy), mut pcm_buf)?
+            if got != frame_samples {
+                fail("decoded frame sample count mismatch")
+            }
+            list.append(mut decoded_all, pcm_buf)
+        }
+        let orig_f = bytes_to_f64_i16(input)
+        let dec_f = bytes_to_f64_i16(decoded_all)
+        let snr = best_aligned_snr_db(orig_f, dec_f, ch, 5 * frame_samples, 960)
+        if float.lt(snr, 20.0) {
+            fail("i16 440 Hz sine round-trip SNR fell below 20.0 dB oracle")
+        }
+    }
+    Ok(())
+}
+
+/// Law 1b (f32 round trip): encodes and decodes a synthesized 440 Hz sine wave
+/// (mono, plus 440 Hz / 660 Hz stereo) in IEEE-754 float32 PCM.
+/// Hand-derived oracle: SNR >= 20.0 dB (RMS error < 10% of signal amplitude).
+/// Catches: broken opus_encode_float/opus_decode_float wiring, f32 byte order
+/// or stride bugs, or NaN/denormal corruption across the FFI boundary.
+@test
+fn law_round_trip_sine_440hz_f32(f: Foreign[opus_dnn.Opus]) -> Result[(), opus_dnn.Error] {
+    let frames = 30u64
+    let frame_samples = 960u64
+    let total_samples = frames * frame_samples
+    for ch_idx in 0u64 .. 2 {
+        let (channels_enum, ch): (opus_dnn.Channels, u64) = if ch_idx == 0 {
+            (Mono, 1)
+        } else {
+            (Stereo, 2)
+        }
+        let mut enc = opus_dnn.encoder(f, channels_enum)?
+        opus_dnn.set_bitrate(mut enc, 64000)?
+        opus_dnn.set_complexity(mut enc, 8)?
+        let mut dec = opus_dnn.decoder(f, channels_enum)?
+        let input = synth_sine_f32(total_samples, ch)
+        let frame_bytes = frame_samples * ch * 4
+        let mut pkt_buf = zero_bytes(1500)
+        let mut pcm_buf = zero_bytes(frame_bytes)
+        let mut decoded_all: Bytes = list.with_capacity(total_samples * ch * 4)
+        for fi in 0u64 .. frames {
+            let start = fi * frame_bytes
+            let n = opus_dnn.encode_f32(mut enc, list.slice(input, start, start + frame_bytes),
+                mut pkt_buf)?
+            let got = opus_dnn.decode_view_f32(mut dec, Some(list.slice(pkt_buf, 0, n)),
+                mut pcm_buf)?
+            if got != frame_samples {
+                fail("decoded f32 frame sample count mismatch")
+            }
+            list.append(mut decoded_all, pcm_buf)
+        }
+        let orig_f = bytes_to_f64_f32(input)
+        let dec_f = bytes_to_f64_f32(decoded_all)
+        let snr = best_aligned_snr_db(orig_f, dec_f, ch, 5 * frame_samples, 960)
+        if float.lt(snr, 20.0) {
+            fail("f32 440 Hz sine round-trip SNR fell below 20.0 dB oracle")
+        }
+    }
+    Ok(())
+}
+
+/// Law 2 (lost packet PLC): primes a decoder with active 440 Hz audio, then
+/// passes `None` for lost packets across both i16 and f32 and all 6 valid frame
+/// sizes (2.5/5/10/20/40/60 ms).
+/// Catches: PLC returning an error or short sample count on `None`, passing a
+/// non-NULL empty pointer instead of NULL to opus_decode, or emitting silence
+/// on the first concealed frame after active speech/tone.
+@test
+fn law_lost_packet_plc_yields_full_frame(f: Foreign[opus_dnn.Opus]) -> Result[(), opus_dnn.Error] {
+    let valid_sizes: Inline[u64, 6] = [120, 240, 480, 960, 1920, 2880]
+    for ch_idx in 0u64 .. 2 {
+        let (channels_enum, ch): (opus_dnn.Channels, u64) = if ch_idx == 0 {
+            (Mono, 1)
+        } else {
+            (Stereo, 2)
+        }
+        let mut enc = opus_dnn.encoder(f, channels_enum)?
+        let mut dec_i16 = opus_dnn.decoder(f, channels_enum)?
+        let mut dec_f32 = opus_dnn.decoder(f, channels_enum)?
+        let prime = synth_sine_i16(10 * 960, ch)
+        let stride_20_i16 = 960 * ch * 2
+        let mut pkt_buf = zero_bytes(1500)
+        let mut pcm_i16 = zero_bytes(stride_20_i16)
+        let mut pcm_f32 = zero_bytes(960 * ch * 4)
+        for fi in 0u64 .. 10 {
+            let start = fi * stride_20_i16
+            let n = opus_dnn.encode(mut enc, list.slice(prime, start, start + stride_20_i16),
+                mut pkt_buf)?
+            let _ = opus_dnn.decode_view(mut dec_i16, Some(list.slice(pkt_buf, 0, n)), mut pcm_i16)?
+            let _ = opus_dnn.decode_view_f32(mut dec_f32, Some(list.slice(pkt_buf, 0, n)),
+                mut pcm_f32)?
+        }
+        // First lost 20 ms frame must yield a full 960-sample frame with non-zero PLC synthesis.
+        let mut plc_i16 = zero_bytes(stride_20_i16)
+        let got_i16 = opus_dnn.decode(mut dec_i16, None, mut plc_i16)?
+        if got_i16 != 960 {
+            fail("i16 PLC did not yield a full 960-sample frame")
+        }
+        let mut energy_i16: f64 = 0.0
+        for i in 0u64 .. 960 * ch {
+            let s: f64 = float.from_int(read_i16_le(plc_i16, i * 2))
+            energy_i16 += s * s
+        }
+        if float.le(energy_i16, 0.0) {
+            fail("i16 PLC produced all-zero silence after active audio")
+        }
+        let mut plc_f32 = zero_bytes(960 * ch * 4)
+        let got_f32 = opus_dnn.decode_f32(mut dec_f32, None, mut plc_f32)?
+        if got_f32 != 960 {
+            fail("f32 PLC did not yield a full 960-sample frame")
+        }
+        let mut energy_f32: f64 = 0.0
+        for i in 0u64 .. 960 * ch {
+            let s = read_f32_le(plc_f32, i * 4)
+            energy_f32 += s * s
+        }
+        if float.le(energy_f32, 0.0) {
+            fail("f32 PLC produced all-zero silence after active audio")
+        }
+        // Every valid frame size (2.5/5/10/20/40/60 ms) yields a full frame on None.
+        for si in 0u64 .. 6 {
+            let samples = valid_sizes[si]
+            let mut b16 = zero_bytes(samples * ch * 2)
+            let n16 = opus_dnn.decode(mut dec_i16, None, mut b16)?
+            if n16 != samples {
+                fail("i16 PLC sample count mismatch for valid frame size")
+            }
+            let mut b32 = zero_bytes(samples * ch * 4)
+            let n32 = opus_dnn.decode_f32(mut dec_f32, None, mut b32)?
+            if n32 != samples {
+                fail("f32 PLC sample count mismatch for valid frame size")
+            }
+        }
+    }
+    Ok(())
+}
+
+// The power of `x` at `hz` over its samples at 48 kHz (Goertzel).
+fn tone_power(x: List[f64], hz: f64) -> f64 {
+    let c = 2.0 * std.float.cos(TWO_PI * hz / 48000.0)
+    let mut s1: f64 = 0.0
+    let mut s2: f64 = 0.0
+    for v in x {
+        let s0 = v + c * s1 - s2
+        s2 = s1
+        s1 = s0
+    }
+    s1 * s1 + s2 * s2 - c * s1 * s2
+}
+
+// Eight 20 ms mono frames: 440 Hz through frame 4, 660 Hz in frame 5 and 880 Hz from
+// frame 6 on.
+fn stepped_tone_i16() -> Bytes {
+    let mut out: Bytes = list.with_capacity(8 * 960 * 2)
+    for i in 0u64 .. 8 * 960 {
+        let hz: f64 = if i < 5 * 960 {
+            440.0
+        } else if i < 6 * 960 {
+            660.0
+        } else {
+            880.0
+        }
+        let t: f64 = float.from_int(i)
+        let v = std.float.sin(TWO_PI * hz * t / 48000.0) * 16384.0
+        push_i16_le(mut out, result.unwrap(float.to_int(float.round(v))))
+    }
+    out
+}
+
+/// Law 3 (in-band FEC recovery): with FEC and expected loss set, frame 5 is lost and
+/// recovered from packet 6, for both sample formats. Only frame 5 is 660 Hz, so the
+/// recovered frame is mostly 660 Hz: concealment would continue frame 4's 440 Hz, and
+/// packet 6 decoded as itself, next, is mostly 880 Hz.
+/// Catches: broken OPUS_SET_INBAND_FEC / OPUS_SET_PACKET_LOSS_PERC CTLs, or decode_fec=1
+/// not forwarded to opus_decode / opus_decode_float, which decodes frame 6 in its place.
+@test
+fn law_fec_recovery(f: Foreign[opus_dnn.Opus]) -> Result[(), opus_dnn.Error] {
+    let mut enc = opus_dnn.encoder(f, Mono)?
+    opus_dnn.set_bitrate(mut enc, 32000)?
+    opus_dnn.set_complexity(mut enc, 8)?
+    opus_dnn.set_fec(mut enc, true)?
+    opus_dnn.set_packet_loss_percent(mut enc, 20)?
+    let mut dec_i16 = opus_dnn.decoder(f, Mono)?
+    let mut dec_f32 = opus_dnn.decoder(f, Mono)?
+    let input = stepped_tone_i16()
+    let frame_bytes = 960 * 2u64
+    let mut pkts: List[Bytes] = list.new()
+    let mut pkt_buf = zero_bytes(1500)
+    for fi in 0u64 .. 8 {
+        let start = fi * frame_bytes
+        let n = opus_dnn.encode(mut enc, list.slice(input, start, start + frame_bytes),
+            mut pkt_buf)?
+        let mut p: Bytes = list.with_capacity(n)
+        list.append(mut p, list.slice(pkt_buf, 0, n))
+        list.push(mut pkts, take p)
+    }
+    let mut pcm16 = zero_bytes(960 * 2)
+    let mut pcm32 = zero_bytes(960 * 4)
+    for fi in 0u64 .. 5 {
+        let _ = opus_dnn.decode_view(mut dec_i16, Some(view pkts[fi]), mut pcm16)?
+        let _ = opus_dnn.decode_view_f32(mut dec_f32, Some(view pkts[fi]), mut pcm32)?
+    }
+    // Frame 5 is lost; recover it via in-band FEC from frame 6.
+    let rec16 = opus_dnn.decode_fec(mut dec_i16, pkts[6], mut pcm16)?
+    let rec32 = opus_dnn.decode_fec_f32(mut dec_f32, pkts[6], mut pcm32)?
+    if rec16 != 960 || rec32 != 960 {
+        fail("FEC recovery did not return a full 960-sample frame")
+    }
+    for x in [bytes_to_f64_i16(pcm16), bytes_to_f64_f32(pcm32)] {
+        let own = tone_power(x, 660.0)
+        if !float.gt(own, tone_power(x, 440.0)) || !float.gt(own, tone_power(x, 880.0)) {
+            fail("FEC recovery is not mostly frame 5's 660 Hz")
+        }
+    }
+    let _ = opus_dnn.decode_view(mut dec_i16, Some(view pkts[6]), mut pcm16)?
+    let _ = opus_dnn.decode_view_f32(mut dec_f32, Some(view pkts[6]), mut pcm32)?
+    for x in [bytes_to_f64_i16(pcm16), bytes_to_f64_f32(pcm32)] {
+        if !float.gt(tone_power(x, 880.0), tone_power(x, 440.0)) {
+            fail("packet 6 decoded as itself is not mostly 880 Hz")
+        }
+    }
+    Ok(())
+}
+
+/// Law 4 (pre-native frame size guard): verifies that every frame size other
+/// than 2.5/5/10/20/40/60 ms (120/240/480/960/1920/2880 samples/ch at 48 kHz)
+/// is refused BEFORE native code runs, including 80/100/120 ms (3840/4800/5760)
+/// which libopus 1.5.2 would otherwise accept if native code were entered!
+/// Catches: missing or incomplete Hirsel-side frame-size validation leaking
+/// invalid durations into libopus or producing silent partial-frame corruption.
+@test
+fn law_invalid_frame_size_refused_before_native(f: Foreign[opus_dnn.Opus]) -> Result[(),
+    opus_dnn.Error] {
+    let valid_sizes: Inline[u64, 6] = [120, 240, 480, 960, 1920, 2880]
+    let invalid_sizes: Inline[u64, 19] = [0, 1, 60, 119, 121, 239, 241, 479, 481, 959, 961, 1440,
+        1919, 1921, 2879, 2881, 3840, 4800, 5760]
+    for i in 0u64 .. 6 {
+        if !opus_dnn.is_valid_frame_samples(valid_sizes[i]) {
+            fail("valid frame duration rejected by is_valid_frame_samples")
+        }
+    }
+    for i in 0u64 .. 19 {
+        if opus_dnn.is_valid_frame_samples(invalid_sizes[i]) {
+            fail("invalid frame duration accepted by is_valid_frame_samples")
+        }
+    }
+    let mut enc = opus_dnn.encoder(f, Mono)?
+    let mut dec = opus_dnn.decoder(f, Mono)?
+    let mut out = zero_bytes(1500)
+    // Every invalid sample count (including 3840/4800/5760 which libopus accepts!)
+    // must be refused with Error(BadArg) before native code runs.
+    for i in 0u64 .. 19 {
+        let s = invalid_sizes[i]
+        let pcm16 = zero_bytes(s * 2)
+        match opus_dnn.encode(mut enc, pcm16, mut out) {
+            Error(BadArg) => {},
+            _ => fail("encode accepted invalid i16 frame size"),
+        }
+        let pcm32 = zero_bytes(s * 4)
+        match opus_dnn.encode_f32(mut enc, pcm32, mut out) {
+            Error(BadArg) => {},
+            _ => fail("encode_f32 accepted invalid f32 frame size"),
+        }
+        let mut plc16 = zero_bytes(s * 2)
+        match opus_dnn.decode(mut dec, None, mut plc16) {
+            Error(BadArg) => {},
+            _ => fail("decode PLC accepted invalid i16 frame size"),
+        }
+        let mut plc32 = zero_bytes(s * 4)
+        match opus_dnn.decode_f32(mut dec, None, mut plc32) {
+            Error(BadArg) => {},
+            _ => fail("decode_f32 PLC accepted invalid f32 frame size"),
+        }
+    }
+    // Odd/non-stride byte lengths must also be refused before native code runs.
+    let odd16 = zero_bytes(1919)
+    match opus_dnn.encode(mut enc, odd16, mut out) {
+        Error(BadArg) => {},
+        _ => fail("encode accepted non-stride i16 byte length"),
+    }
+    let odd32 = zero_bytes(3838)
+    match opus_dnn.encode_f32(mut enc, odd32, mut out) {
+        Error(BadArg) => {},
+        _ => fail("encode_f32 accepted non-stride f32 byte length"),
+    }
+    // All 6 valid frame sizes must encode and decode cleanly.
+    for i in 0u64 .. 6 {
+        let s = valid_sizes[i]
+        let pcm16 = zero_bytes(s * 2)
+        let n = opus_dnn.encode(mut enc, pcm16, mut out)?
+        if n == 0 {
+            fail("valid frame size encoded to 0 bytes")
+        }
+        let mut dec_pcm = zero_bytes(s * 2)
+        let got = opus_dnn.decode_view(mut dec, Some(list.slice(out, 0, n)), mut dec_pcm)?
+        if got != s {
+            fail("valid frame size decoded wrong sample count")
+        }
+    }
+    Ok(())
+}
+
+/// Law 5 (CTLs, typed errors, unaligned views, explicit destroy): checks
+/// exhaustive mapping of libopus error codes -1..-7, CTL range validation,
+/// BufferTooSmall / InvalidPacket errors, unaligned Views, and explicit destroy.
+/// Catches: wrong opus_defines.h error code mapping, silent CTL failure, or UB
+/// when a caller passes an unaligned byte slice view.
+@test
+fn law_ctls_typed_errors_and_unaligned_views(f: Foreign[opus_dnn.Opus]) -> Result[(),
+    opus_dnn.Error] {
+    // Exhaustive error code round-trip for every libopus error code (-1..-7).
+    for i in 1i32 .. 8 {
+        let code = 0i32 - i
+        let err = opus_dnn.error_from_code(code)
+        if opus_dnn.error_code(err) != code {
+            fail("error_from_code / error_code mismatch")
+        }
+    }
+    match opus_dnn.error_from_code(-99) {
+        Unknown(c) => if c != -99 {
+            fail("unknown error code lost value")
+        },
+        _ => fail("unknown error code mapped to known variant"),
+    }
+    let mut enc = opus_dnn.encoder(f, Mono)?
+    let mut dec = opus_dnn.decoder(f, Mono)?
+    // Valid CTLs succeed.
+    opus_dnn.set_bitrate(mut enc, 24000)?
+    opus_dnn.set_complexity(mut enc, 5)?
+    opus_dnn.set_fec(mut enc, true)?
+    opus_dnn.set_dtx(mut enc, true)?
+    opus_dnn.set_packet_loss_percent(mut enc, 15)?
+    // Invalid CTL values return Error(BadArg).
+    match opus_dnn.set_complexity(mut enc, 11) {
+        Error(BadArg) => {},
+        _ => fail("complexity 11 not rejected as BadArg"),
+    }
+    match opus_dnn.set_complexity(mut enc, -1) {
+        Error(BadArg) => {},
+        _ => fail("complexity -1 not rejected as BadArg"),
+    }
+    match opus_dnn.set_packet_loss_percent(mut enc, 101) {
+        Error(BadArg) => {},
+        _ => fail("packet loss 101 not rejected as BadArg"),
+    }
+    match opus_dnn.set_bitrate(mut enc, 0) {
+        Error(BadArg) => {},
+        _ => fail("bitrate 0 not rejected as BadArg"),
+    }
+    opus_dnn.set_decoder_complexity(mut dec, 4)?
+    match opus_dnn.set_decoder_complexity(mut dec, 11) {
+        Error(BadArg) => {},
+        _ => fail("decoder complexity 11 not rejected as BadArg"),
+    }
+    // Empty output buffer -> BufferTooSmall.
+    let pcm16 = zero_bytes(960 * 2)
+    let mut empty_out: Bytes = list.new()
+    match opus_dnn.encode(mut enc, pcm16, mut empty_out) {
+        Error(BufferTooSmall) => {},
+        _ => fail("empty encode output did not return BufferTooSmall"),
+    }
+    // Empty Some(pkt) -> InvalidPacket.
+    let mut dec_buf = zero_bytes(960 * 2)
+    let empty_pkt: Bytes = list.new()
+    match opus_dnn.decode(mut dec, Some(take empty_pkt), mut dec_buf) {
+        Error(InvalidPacket) => {},
+        _ => fail("Some(empty) did not return InvalidPacket"),
+    }
+    // Unaligned slice views (byte offset 1) must succeed cleanly for i16 and f32.
+    let padded16 = zero_bytes(960 * 2 + 1)
+    let mut out = zero_bytes(1500)
+    let n16 = opus_dnn.encode(mut enc, list.slice(padded16, 1, 1 + 960 * 2), mut out)?
+    if n16 == 0 {
+        fail("unaligned i16 encode produced 0 bytes")
+    }
+    let padded32 = zero_bytes(960 * 4 + 1)
+    let n32 = opus_dnn.encode_f32(mut enc, list.slice(padded32, 1, 1 + 960 * 4), mut out)?
+    if n32 == 0 {
+        fail("unaligned f32 encode produced 0 bytes")
+    }
+    // Explicit destroy releases handles cleanly without double-free.
+    opus_dnn.destroy_encoder(take enc)
+    opus_dnn.destroy_decoder(take dec)
+    Ok(())
+}
+
+// Exact RFC 8251 / Xiph opus_compare Bark-band perceptual quality metric.
+// Returns Q in percent; RFC 8251 conformance requires Q >= 0.0.
+fn opus_compare_quality(ref_stereo_bytes: Bytes, test_bytes: Bytes, channels: u64) -> f64 {
+    let xlen = list.len(ref_stereo_bytes) / 4
+    let ylen = list.len(test_bytes) / (channels * 2)
+    if xlen != ylen || xlen < 480 {
+        fail("RFC 8251 sample count mismatch")
+    }
+    let mut x: List[f64] = list.with_capacity(xlen * channels)
+    let mut y: List[f64] = list.with_capacity(ylen * channels)
+    if channels == 2 {
+        for i in 0u64 .. xlen * 2 {
+            let xv: f64 = float.from_int(read_i16_le(ref_stereo_bytes, i * 2))
+            let yv: f64 = float.from_int(read_i16_le(test_bytes, i * 2))
+            list.push(mut x, xv)
+            list.push(mut y, yv)
+        }
+    } else {
+        for i in 0u64 .. xlen {
+            let l: f64 = float.from_int(read_i16_le(ref_stereo_bytes, i * 4))
+            let r: f64 = float.from_int(read_i16_le(ref_stereo_bytes, i * 4 + 2))
+            let yv: f64 = float.from_int(read_i16_le(test_bytes, i * 2))
+            list.push(mut x, 0.5 * (l + r))
+            list.push(mut y, yv)
+        }
+    }
+    let bands: Inline[u64, 22] = [0, 2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 68, 80,
+        96, 120, 156, 200]
+    let nbands = 21u64
+    let nfreqs = 240u64
+    let win = 480u64
+    let step = 120u64
+    let nframes = (xlen - win + step) / step
+    // Precompute Hann window and DFT trig tables.
+    let mut hann: List[f64] = list.with_capacity(win)
+    let mut cos_t: List[f64] = list.with_capacity(win)
+    let mut sin_t: List[f64] = list.with_capacity(win)
+    for j in 0u64 .. win {
+        let jf: f64 = float.from_int(j)
+        list.push(mut hann, 0.5 - 0.5 * std.float.cos((TWO_PI / 479.0) * jf))
+        list.push(mut cos_t, std.float.cos((TWO_PI / 480.0) * jf))
+        list.push(mut sin_t, std.float.sin((TWO_PI / 480.0) * jf))
+    }
+    let mut xb: List[f64] = list.with_capacity(nframes * nbands * channels)
+    list.fill(mut xb, nframes * nbands * channels, 0.0)
+    let mut sx: List[f64] = list.with_capacity(nframes * nfreqs * channels)
+    list.fill(mut sx, nframes * nfreqs * channels, 0.0)
+    let mut sy: List[f64] = list.with_capacity(nframes * nfreqs * channels)
+    list.fill(mut sy, nframes * nfreqs * channels, 0.0)
+    let mut wx: List[f64] = list.with_capacity(channels * win)
+    list.fill(mut wx, channels * win, 0.0)
+    let mut wy: List[f64] = list.with_capacity(channels * win)
+    list.fill(mut wy, channels * win, 0.0)
+    for fi in 0u64 .. nframes {
+        let base = fi * step
+        for ci in 0u64 .. channels {
+            for k in 0u64 .. win {
+                let idx = (base + k) * channels + ci
+                let _ = list.set(mut wx, ci * win + k, hann[k] * x[idx])
+                let _ = list.set(mut wy, ci * win + k, hann[k] * y[idx])
+            }
+        }
+        for bi in 0u64 .. nbands {
+            let b_lo = bands[bi]
+            let b_hi = bands[bi + 1]
+            let mut p0: f64 = 0.0
+            let mut p1: f64 = 0.0
+            for fj in b_lo .. b_hi {
+                for ci in 0u64 .. channels {
+                    let mut rx: f64 = 0.0
+                    let mut ix: f64 = 0.0
+                    let mut ry: f64 = 0.0
+                    let mut iy: f64 = 0.0
+                    let mut ti = 0u64
+                    let woff = ci * win
+                    for k in 0u64 .. win {
+                        let cv = cos_t[ti]
+                        let sv = sin_t[ti]
+                        let xv = wx[woff + k]
+                        let yv = wy[woff + k]
+                        rx += cv * xv
+                        ix -= sv * xv
+                        ry += cv * yv
+                        iy -= sv * yv
+                        ti += fj
+                        if ti >= win {
+                            ti -= win
+                        }
+                    }
+                    let px = rx * rx + ix * ix + 100000.0
+                    let py = ry * ry + iy * iy + 100000.0
+                    let pidx = (fi * nfreqs + fj) * channels + ci
+                    let _ = list.set(mut sx, pidx, px)
+                    let _ = list.set(mut sy, pidx, py)
+                    if ci == 0 {
+                        p0 += px
+                    } else {
+                        p1 += px
+                    }
+                }
+            }
+            let width: f64 = float.from_int(b_hi - b_lo)
+            let _ = list.set(mut xb, (fi * nbands + bi) * channels, p0 / width)
+            if channels == 2 {
+                let _ = list.set(mut xb, (fi * nbands + bi) * channels + 1, p1 / width)
+            }
+        }
+    }
+    // Frequency masking, temporal masking, stereo crosstalk, and masking floor.
+    for fi in 0u64 .. nframes {
+        for bi in 1u64 .. nbands {
+            for ci in 0u64 .. channels {
+                let cur = (fi * nbands + bi) * channels + ci
+                let prev = (fi * nbands + bi - 1) * channels + ci
+                let _ = list.set(mut xb, cur, xb[cur] + 0.1 * xb[prev])
+            }
+        }
+        let mut bi = nbands - 1
+        while bi > 0 {
+            bi -= 1
+            for ci in 0u64 .. channels {
+                let cur = (fi * nbands + bi) * channels + ci
+                let next = (fi * nbands + bi + 1) * channels + ci
+                let _ = list.set(mut xb, cur, xb[cur] + 0.03 * xb[next])
+            }
+        }
+        if fi > 0 {
+            for b in 0u64 .. nbands {
+                for ci in 0u64 .. channels {
+                    let cur = (fi * nbands + b) * channels + ci
+                    let prev = ((fi - 1) * nbands + b) * channels + ci
+                    let _ = list.set(mut xb, cur, xb[cur] + 0.5 * xb[prev])
+                }
+            }
+        }
+        if channels == 2 {
+            for b in 0u64 .. nbands {
+                let l_idx = (fi * nbands + b) * 2
+                let r_idx = l_idx + 1
+                let l = xb[l_idx]
+                let r = xb[r_idx]
+                let _ = list.set(mut xb, l_idx, l + 0.01 * r)
+                let _ = list.set(mut xb, r_idx, r + 0.01 * l)
+            }
+        }
+        for b in 0u64 .. nbands {
+            for fj in bands[b] .. bands[b + 1] {
+                for ci in 0u64 .. channels {
+                    let m = 0.1 * xb[(fi * nbands + b) * channels + ci]
+                    let idx = (fi * nfreqs + fj) * channels + ci
+                    let _ = list.set(mut sx, idx, sx[idx] + m)
+                    let _ = list.set(mut sy, idx, sy[idx] + m)
+                }
+            }
+        }
+    }
+    // Average consecutive frames.
+    for b in 0u64 .. nbands {
+        for fj in bands[b] .. bands[b + 1] {
+            for ci in 0u64 .. channels {
+                let mut xtmp = sx[fj * channels + ci]
+                let mut ytmp = sy[fj * channels + ci]
+                for fi in 1u64 .. nframes {
+                    let idx = (fi * nfreqs + fj) * channels + ci
+                    let x2 = sx[idx]
+                    let y2 = sy[idx]
+                    let _ = list.set(mut sx, idx, x2 + xtmp)
+                    let _ = list.set(mut sy, idx, y2 + ytmp)
+                    xtmp = x2
+                    ytmp = y2
+                }
+            }
+        }
+    }
+    // Weighted spectral error and L16 aggregation.
+    let mut err: f64 = 0.0
+    for fi in 0u64 .. nframes {
+        let mut ef: f64 = 0.0
+        for b in 0u64 .. nbands {
+            let mut eb: f64 = 0.0
+            for fj in bands[b] .. bands[b + 1] {
+                for ci in 0u64 .. channels {
+                    let idx = (fi * nfreqs + fj) * channels + ci
+                    let re = sy[idx] / sx[idx]
+                    let mut im = re - std.float.ln(re) - 1.0
+                    if fj >= 79 && fj <= 81 {
+                        im *= 0.1
+                    }
+                    if fj == 80 {
+                        im *= 0.1
+                    }
+                    eb += im
+                }
+            }
+            let bw: f64 = float.from_int((bands[b + 1] - bands[b]) * channels)
+            eb /= bw
+            ef += eb * eb
+        }
+        let nbf: f64 = float.from_int(nbands)
+        ef /= nbf
+        ef *= ef
+        err += ef * ef
+    }
+    let nf_f: f64 = float.from_int(nframes)
+    let final_err = std.float.pow(err / nf_f, 1.0 / 16.0)
+    100.0 * (1.0 - 0.5 * std.float.ln(1.0 + final_err) / LN_1_13)
+}
+
+fn decode_opus_demo_bitstream(f: Foreign[opus_dnn.Opus], bits: Bytes,
+    channels: opus_dnn.Channels) -> Result[Bytes, opus_dnn.Error] {
+    let ch: u64 = match channels {
+        Mono => 1,
+        Stereo => 2,
+    }
+    let stride = ch * 2
+    let mut dec = opus_dnn.decoder(f, channels)?
+    let mut pcm_buf = zero_bytes(5760 * stride)
+    let mut out: Bytes = list.new()
+    let mut at = 0u64
+    let total = list.len(bits)
+    while at < total {
+        if at + 8 > total {
+            fail("truncated RFC 8251 bitstream header")
+        }
+        let pkt_len_u32: u32 = list.word_be(bits, at)
+        let pkt_len: u64 = int.widen(pkt_len_u32)
+        let end = at + 8 + pkt_len
+        if end > total {
+            fail("truncated RFC 8251 packet payload")
+        }
+        let samples = opus_dnn.decode_view(mut dec, Some(list.slice(bits, at + 8, end)),
+            mut pcm_buf)?
+        list.append(mut out, list.slice(pcm_buf, 0, samples * stride))
+        at = end
+    }
+    Ok(take out)
+}
+
+fn check_rfc8251_pair(f: Foreign[opus_dnn.Opus], bits: Bytes, ref_pcm: Bytes) -> Result[(),
+    opus_dnn.Error] {
+    let decoded_stereo = decode_opus_demo_bitstream(f, bits, Stereo)?
+    let q_stereo = opus_compare_quality(ref_pcm, decoded_stereo, 2)
+    if float.lt(q_stereo, 0.0) {
+        fail("RFC 8251 stereo vector failed opus_compare quality bound (Q < 0)")
+    }
+    let decoded_mono = decode_opus_demo_bitstream(f, bits, Mono)?
+    let q_mono = opus_compare_quality(ref_pcm, decoded_mono, 1)
+    if float.lt(q_mono, 0.0) {
+        fail("RFC 8251 mono vector failed opus_compare quality bound (Q < 0)")
+    }
+    Ok(())
+}
+
+/// Law 6 (RFC 8251 conformance vectors): decodes official RFC 8251 test vectors
+/// (testvector01, testvector07, testvector12 — covering SILK, Hybrid, CELT,
+/// multi-frame packets, stereo and mono) through `opus_dnn.Decoder` and
+/// checks every output against the official RFC 8251 `.dec` reference using the
+/// exact RFC 8251 `opus_compare` perceptual Bark-band quality bound (Q >= 0%).
+/// Catches: any RFC 6716 / RFC 8251 decoder non-conformance, wrong float/math
+/// approximation, or bit-packing regression in the vendored libopus archive.
+@test
+fn law_rfc8251_vectors(f: Foreign[opus_dnn.Opus]) -> Result[(), opus_dnn.Error] {
+    check_rfc8251_pair(f, rfc8251_v01_bit(), rfc8251_v01_dec())?
+    check_rfc8251_pair(f, rfc8251_v07_bit(), rfc8251_v07_dec())?
+    check_rfc8251_pair(f, rfc8251_v12_bit(), rfc8251_v12_dec())?
+    Ok(())
+}

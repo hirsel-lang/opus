@@ -48,16 +48,16 @@ fn chord_db_error(want: List[f64], got: List[f64], frames: u64) -> (f64, f64) {
 /// (parse finds no redundancy), dred_parse leaving processing deferred, or the DRED
 /// state not reaching opus_decoder_dred_decode / _float (plain concealment instead).
 @test
-fn law_dred_recovery(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.Error] {
-    let mut enc = opus_native.encoder(f, Mono)?
-    let mut dec = opus_native.decoder(f, Mono)?
-    opus_native.set_dred_duration(mut enc, opus_native.DRED_MAX_DURATION_FRAMES)?
-    match opus_native.set_dred_duration(mut enc, opus_native.DRED_MAX_DURATION_FRAMES + 1) {
+fn law_dred_recovery(f: Foreign[opus_dnn.Opus]) -> Result[(), opus_dnn.Error] {
+    let mut enc = opus_dnn.encoder(f, Mono)?
+    let mut dec = opus_dnn.decoder(f, Mono)?
+    opus_dnn.set_dred_duration(mut enc, opus_dnn.DRED_MAX_DURATION_FRAMES)?
+    match opus_dnn.set_dred_duration(mut enc, opus_dnn.DRED_MAX_DURATION_FRAMES + 1) {
         Error(BadArg) => {},
         _ => fail("DRED duration past DRED_MAX_FRAMES not rejected as BadArg"),
     }
-    opus_native.set_decoder_complexity(mut dec, 10)?
-    match opus_native.set_decoder_complexity(mut dec, 11) {
+    opus_dnn.set_decoder_complexity(mut dec, 10)?
+    match opus_dnn.set_decoder_complexity(mut dec, 11) {
         Error(BadArg) => {},
         _ => fail("decoder complexity 11 not rejected as BadArg"),
     }
@@ -80,54 +80,54 @@ fn law_dred_recovery(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.Err
     Ok(())
 }
 
-fn recover_dred_burst(f: Foreign[opus_native.Opus], input: Bytes) -> Result[(List[f64], List[f64],
-    List[f64], u64), opus_native.Error] {
-    let mut enc = opus_native.encoder(f, Mono)?
-    opus_native.set_bitrate(mut enc, 32000)?
-    opus_native.set_packet_loss_percent(mut enc, 20)?
-    opus_native.set_dred_duration(mut enc, 20)?
-    let lookahead = opus_native.lookahead(mut enc)?
+fn recover_dred_burst(f: Foreign[opus_dnn.Opus], input: Bytes) -> Result[(List[f64], List[f64],
+    List[f64], u64), opus_dnn.Error] {
+    let mut enc = opus_dnn.encoder(f, Mono)?
+    opus_dnn.set_bitrate(mut enc, 32000)?
+    opus_dnn.set_packet_loss_percent(mut enc, 20)?
+    opus_dnn.set_dred_duration(mut enc, 20)?
+    let lookahead = opus_dnn.lookahead(mut enc)?
     let frame_bytes = 960 * 2u64
     let mut pkts: List[Bytes] = list.new()
     let mut pkt_buf = zero_bytes(1500)
     for fi in 0u64 .. 20 {
         let start = fi * frame_bytes
-        let n = opus_native.encode(mut enc, list.slice(input, start, start + frame_bytes),
+        let n = opus_dnn.encode(mut enc, list.slice(input, start, start + frame_bytes),
             mut pkt_buf)?
         let mut p: Bytes = list.with_capacity(n)
         list.append(mut p, list.slice(pkt_buf, 0, n))
         list.push(mut pkts, take p)
     }
-    let dd = opus_native.dred_decoder(f)?
-    let mut state = opus_native.dred(f)?
-    let span = opus_native.dred_parse(dd, mut state, view pkts[15], 10 * 960)?
+    let dd = opus_dnn.dred_decoder(f)?
+    let mut state = opus_dnn.dred(f)?
+    let span = opus_dnn.dred_parse(dd, mut state, view pkts[15], 10 * 960)?
     if span.available < 5 * 960 {
         fail("packet 15 carries less than 100 ms of DRED")
     }
-    let mut dec_i16 = opus_native.decoder(f, Mono)?
-    let mut dec_f32 = opus_native.decoder(f, Mono)?
-    let mut dec_plc = opus_native.decoder(f, Mono)?
+    let mut dec_i16 = opus_dnn.decoder(f, Mono)?
+    let mut dec_f32 = opus_dnn.decoder(f, Mono)?
+    let mut dec_plc = opus_dnn.decoder(f, Mono)?
     let mut pcm16 = zero_bytes(960 * 2)
     let mut pcm32 = zero_bytes(960 * 4)
     for fi in 0u64 .. 10 {
-        let _ = opus_native.decode_view(mut dec_i16, Some(view pkts[fi]), mut pcm16)?
-        let _ = opus_native.decode_view_f32(mut dec_f32, Some(view pkts[fi]), mut pcm32)?
-        let _ = opus_native.decode_view(mut dec_plc, Some(view pkts[fi]), mut pcm16)?
+        let _ = opus_dnn.decode_view(mut dec_i16, Some(view pkts[fi]), mut pcm16)?
+        let _ = opus_dnn.decode_view_f32(mut dec_f32, Some(view pkts[fi]), mut pcm32)?
+        let _ = opus_dnn.decode_view(mut dec_plc, Some(view pkts[fi]), mut pcm16)?
     }
     let mut got16: List[f64] = list.with_capacity(5 * 960)
     let mut got32: List[f64] = list.with_capacity(5 * 960)
     let mut plc: List[f64] = list.with_capacity(5 * 960)
     for fi in 10u64 .. 15 {
         let offset = (15 - fi) * 960
-        if opus_native.decode_dred(mut dec_i16, state, offset, mut pcm16)? != 960 ||
-            opus_native.decode_dred_f32(mut dec_f32, state, offset, mut pcm32)? != 960 {
+        if opus_dnn.decode_dred(mut dec_i16, state, offset, mut pcm16)? != 960 ||
+            opus_dnn.decode_dred_f32(mut dec_f32, state, offset, mut pcm32)? != 960 {
             fail("DRED decode did not return a full 960-sample frame")
         }
         list.append(mut got16, bytes_to_f64_i16(pcm16))
         for v in bytes_to_f64_f32(pcm32) {
             list.push(mut got32, v * 32768.0)
         }
-        let _ = opus_native.decode(mut dec_plc, None, mut pcm16)?
+        let _ = opus_dnn.decode(mut dec_plc, None, mut pcm16)?
         list.append(mut plc, bytes_to_f64_i16(pcm16))
     }
     Ok((take got16, take got32, take plc, lookahead))
@@ -187,7 +187,7 @@ fn spectral_correlation(a: List[f64], b: List[f64]) -> f64 {
 /// after codec lookahead. DRED synthesizes a new waveform, so correlate
 /// normalized spectra to compare alignment independently of phase and gain.
 @test
-fn law_dred_packet_alignment(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.Error] {
+fn law_dred_packet_alignment(f: Foreign[opus_dnn.Opus]) -> Result[(), opus_dnn.Error] {
     let input = chirp_i16()
     let (got16, got32, _, lookahead) = recover_dred_burst(f, input)?
     if lookahead > 960 {
@@ -222,17 +222,17 @@ fn law_dred_packet_alignment(f: Foreign[opus_native.Opus]) -> Result[(), opus_na
 /// Catches: OPUS_SET_COMPLEXITY not forwarded to the decoder, an archive built without
 /// ENABLE_OSCE (enhancement silently off), or both levels selecting the same model.
 @test
-fn law_decoder_complexity_runs_lace_and_nolace(f: Foreign[opus_native.Opus]) -> Result[(),
-    opus_native.Error] {
-    let mut enc = opus_native.encoder(f, Mono)?
-    opus_native.set_bitrate(mut enc, 16000)?
+fn law_decoder_complexity_runs_lace_and_nolace(f: Foreign[opus_dnn.Opus]) -> Result[(),
+    opus_dnn.Error] {
+    let mut enc = opus_dnn.encoder(f, Mono)?
+    opus_dnn.set_bitrate(mut enc, 16000)?
     let input = chord_i16(10)
     let frame_bytes = 960 * 2u64
-    let mut d0 = opus_native.decoder(f, Mono)?
-    let mut d6 = opus_native.decoder(f, Mono)?
-    let mut d7 = opus_native.decoder(f, Mono)?
-    opus_native.set_decoder_complexity(mut d6, opus_native.DECODER_COMPLEXITY_LACE)?
-    opus_native.set_decoder_complexity(mut d7, opus_native.DECODER_COMPLEXITY_NOLACE)?
+    let mut d0 = opus_dnn.decoder(f, Mono)?
+    let mut d6 = opus_dnn.decoder(f, Mono)?
+    let mut d7 = opus_dnn.decoder(f, Mono)?
+    opus_dnn.set_decoder_complexity(mut d6, opus_dnn.DECODER_COMPLEXITY_LACE)?
+    opus_dnn.set_decoder_complexity(mut d7, opus_dnn.DECODER_COMPLEXITY_NOLACE)?
     let mut pkt_buf = zero_bytes(1500)
     let mut p0 = zero_bytes(frame_bytes)
     let mut p6 = zero_bytes(frame_bytes)
@@ -242,12 +242,11 @@ fn law_decoder_complexity_runs_lace_and_nolace(f: Foreign[opus_native.Opus]) -> 
     let mut models_differ = false
     for fi in 0u64 .. 10 {
         let start = fi * frame_bytes
-        let n = opus_native.encode(mut enc, list.slice(input, start, start + frame_bytes),
+        let n = opus_dnn.encode(mut enc, list.slice(input, start, start + frame_bytes),
             mut pkt_buf)?
         let pkt = list.slice(pkt_buf, 0, n)
-        if opus_native.decode_view(mut d0, Some(pkt), mut p0)? != 960 || opus_native.decode_view(
-            mut d6, Some(pkt), mut p6)? != 960 || opus_native.decode_view(mut d7, Some(pkt),
-            mut p7)? != 960 {
+        if opus_dnn.decode_view(mut d0, Some(pkt), mut p0)? != 960 || opus_dnn.decode_view(mut d6,
+            Some(pkt), mut p6)? != 960 || opus_dnn.decode_view(mut d7, Some(pkt), mut p7)? != 960 {
             fail("decode at some complexity did not return a full frame")
         }
         lace_differs = lace_differs || p6 != p0

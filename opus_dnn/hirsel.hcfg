@@ -1,0 +1,33 @@
+pkg_v1.Package(
+    name: "hirsel.ai/opus_dnn",
+    version: "1.0.0",
+    min_hirsel: "0.4.4",
+    description: Some(
+        "Contained libopus 1.5.2 VoIP encoder and decoder with DRED, deep PLC and OSCE neural weights.",
+    ),
+    charge: ChargeV1,
+    sources: [
+        ("opus_dnn.hirsel", "opus_dnn"),
+        ("native.hirsel", "native"),
+    ],
+    dependencies: [
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+    ],
+    tests: Some(Tests(
+        sources: [
+            ("tests.hirsel", "tests"),
+            ("tests_vectors.hirsel", "tests"),
+            ("tests_dnn.hirsel", "tests"),
+        ],
+        root_limit: Some(134217728),
+        grants: [Foreign("hirsel.ai/opus_dnn@1/opus_dnn/Opus")],
+        runs: [],
+    )),
+    foreign: Some([
+        ("native", Contained(
+            symbols: "hopusdnn_",
+            file: "native/opus_dnn.wasm",
+            sha256: "a0a483c9f0be320d64a101a564e218e5ec0819baed1f97a22c5ccd0575363e37",
+        )),
+    ]),
+)
