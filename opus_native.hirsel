@@ -393,6 +393,12 @@ pub fn set_decoder_complexity(mut dec: Decoder, complexity: i32) -> Result[(), E
     status(native.decoder_set_complexity(dec.f, dec.p, complexity))
 }
 
+/// Resets decoder state to its freshly created state (`OPUS_RESET_STATE`)
+/// without allocating.
+pub fn decoder_reset(mut dec: Decoder) -> Result[(), Error] {
+    status(native.decoder_reset(dec.f, dec.p))
+}
+
 /// Creates a DRED decoder with the model weights built into the module.
 pub fn dred_decoder(f: Foreign[Opus]) -> Result[DredDecoder, Error] {
     let mut err = b"\x00\x00\x00\x00"

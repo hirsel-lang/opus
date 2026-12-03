@@ -94,6 +94,13 @@ void HOPUS_FN(decoder_destroy)(void *dec)
     opus_decoder_destroy((OpusDecoder *)dec);
 }
 
+int32_t HOPUS_FN(decoder_reset)(void *dec)
+{
+    if (!dec)
+        return OPUS_BAD_ARG;
+    return opus_decoder_ctl((OpusDecoder *)dec, OPUS_RESET_STATE);
+}
+
 int32_t HOPUS_FN(encode_i16)(void *enc, uint32_t channels, uint32_t frame_samples,
                              const uint8_t *pcm_ptr, uint32_t pcm_len,
                              uint8_t *out_ptr, uint32_t out_len)

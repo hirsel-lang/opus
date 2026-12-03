@@ -258,3 +258,72 @@ fn law_decoder_complexity_runs_lace_and_nolace(f: Foreign[opus_dnn.Opus]) -> Res
     }
     Ok(())
 }
+
+/// Law 3d (decoder reset with OSCE LACE enabled): primes a LACE-enabled decoder
+/// on wideband SILK frames, calls `decoder_reset` under `bound bytes 0`, and
+/// checks bit-identical PCM output against a brand-new LACE-enabled decoder.
+/// Catches: `OPUS_RESET_STATE` failing to reset OSCE/LPCNet neural state or
+/// silently dropping decoder complexity on reset.
+@test
+fn law_decoder_reset_lace_bit_identical(f: Foreign[opus_dnn.Opus]) -> Result[(), opus_dnn.Error] {
+    let mut enc = opus_dnn.encoder(f, Mono)?
+    opus_dnn.set_bitrate(mut enc, 16000)?
+    let input = chord_i16(10)
+    let frame_bytes = 960 * 2u64
+    let mut pkt_buf = zero_bytes(1500)
+    let mut pkts: List[Bytes] = list.with_capacity(10)
+    for fi in 0u64 .. 10 {
+        let start = fi * frame_bytes
+        let n = opus_dnn.encode(mut enc, list.slice(input, start, start + frame_bytes),
+            mut pkt_buf)?
+        let mut p: Bytes = list.with_capacity(n)
+        list.append(mut p, list.slice(pkt_buf, 0, n))
+        list.push(mut pkts, take p)
+    }
+    let mut d_reset = opus_dnn.decoder(f, Mono)?
+    let mut d_unreset = opus_dnn.decoder(f, Mono)?
+    let mut d_fresh = opus_dnn.decoder(f, Mono)?
+    let mut d_base = opus_dnn.decoder(f, Mono)?
+    opus_dnn.set_decoder_complexity(mut d_reset, opus_dnn.DECODER_COMPLEXITY_LACE)?
+    opus_dnn.set_decoder_complexity(mut d_unreset, opus_dnn.DECODER_COMPLEXITY_LACE)?
+    opus_dnn.set_decoder_complexity(mut d_fresh, opus_dnn.DECODER_COMPLEXITY_LACE)?
+    let mut p_reset = zero_bytes(frame_bytes)
+    let mut p_unreset = zero_bytes(frame_bytes)
+    let mut p_fresh = zero_bytes(frame_bytes)
+    let mut p_base = zero_bytes(frame_bytes)
+    for fi in 0u64 .. 6 {
+        let _ = opus_dnn.decode_view(mut d_reset, Some(view pkts[fi]), mut p_reset)?
+        let _ = opus_dnn.decode_view(mut d_unreset, Some(view pkts[fi]), mut p_unreset)?
+    }
+    match (bound bytes 0 {
+        opus_dnn.decoder_reset(mut d_reset)
+    }) {
+        Ok(Ok(())) => {},
+        Ok(Error(e)) => return Error(e),
+        Error(_) => fail("LACE decoder_reset allocated under bound bytes 0"),
+    }
+    let mut unreset_diverged = false
+    let mut lace_still_active = false
+    for fi in 0u64 .. 4 {
+        let _ = opus_dnn.decode_view(mut d_reset, Some(view pkts[fi]), mut p_reset)?
+        let _ = opus_dnn.decode_view(mut d_unreset, Some(view pkts[fi]), mut p_unreset)?
+        let _ = opus_dnn.decode_view(mut d_fresh, Some(view pkts[fi]), mut p_fresh)?
+        let _ = opus_dnn.decode_view(mut d_base, Some(view pkts[fi]), mut p_base)?
+        if p_unreset != p_fresh {
+            unreset_diverged = true
+        }
+        if p_reset != p_base {
+            lace_still_active = true
+        }
+        if p_reset != p_fresh {
+            fail("LACE PCM after decoder_reset is not bit-identical to a fresh LACE decoder")
+        }
+    }
+    if !unreset_diverged {
+        fail("unreset LACE decoder matched fresh LACE decoder; negative control ineffective")
+    }
+    if !lace_still_active {
+        fail("decoder_reset dropped LACE complexity instead of preserving it")
+    }
+    Ok(())
+}

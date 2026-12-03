@@ -8,6 +8,8 @@ pub fn decoder_create(f: Foreign[opus_dnn.Opus], channels: i32, mut err: Bytes) 
 
 pub fn decoder_destroy(f: Foreign[opus_dnn.Opus], take dec: foreign.Ptr[opus_dnn.DecoderHandle])
 
+pub fn decoder_reset(f: Foreign[opus_dnn.Opus], dec: foreign.Ptr[opus_dnn.DecoderHandle]) -> i32
+
 pub fn encode_i16(f: Foreign[opus_dnn.Opus], enc: foreign.Ptr[opus_dnn.EncoderHandle],
     channels: u32, frame_samples: u32, pcm: Bytes, mut out: Bytes) -> i32
 

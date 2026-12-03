@@ -814,3 +814,160 @@ fn law_rfc8251_vectors(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.E
     check_rfc8251_pair(f, rfc8251_v12_bit(), rfc8251_v12_dec())?
     Ok(())
 }
+
+/// Law 7 (zero-alloc decoder reset): primes two decoders with an active 440/660 Hz
+/// stream, resets one via `decoder_reset` inside `bound bytes 0`, and decodes a
+/// fresh 4-frame sequence (both i16 and f32, mono and stereo). Proves:
+/// 1. Without reset, the primed decoder diverges from a brand-new decoder (catches
+///    a no-op `decoder_reset` or an unprimed fixture).
+/// 2. After `decoder_reset` under `bound bytes 0`, decoded PCM is bit-identical to
+///    a brand-new decoder on every frame while allocating 0 bytes.
+/// 3. Resetting an already-released decoder handle refuses cleanly via FFI-6
+///    preflight (`Fail("foreign handle released")`) without entering native code.
+@test
+fn law_decoder_reset_zero_alloc_and_bit_identical(f: Foreign[opus_native.Opus]) -> Result[(),
+    opus_native.Error] {
+    let frame_samples = 960u64
+    let prime_frames = 10u64
+    let target_frames = 4u64
+    for ch_idx in 0u64 .. 2 {
+        let (channels_enum, ch): (opus_native.Channels, u64) = if ch_idx == 0 {
+            (Mono, 1)
+        } else {
+            (Stereo, 2)
+        }
+        let frame_bytes_i16 = frame_samples * ch * 2
+        let frame_bytes_f32 = frame_samples * ch * 4
+        let mut enc_prime = opus_native.encoder(f, channels_enum)?
+        opus_native.set_bitrate(mut enc_prime, 64000)?
+        let prime_pcm = synth_sine_i16(prime_frames * frame_samples, ch)
+        let mut pkt_buf = zero_bytes(1500)
+        let mut prime_pkts: List[Bytes] = list.with_capacity(prime_frames)
+        for fi in 0u64 .. prime_frames {
+            let start = fi * frame_bytes_i16
+            let n = opus_native.encode(mut enc_prime, list.slice(prime_pcm, start, start +
+                frame_bytes_i16), mut pkt_buf)?
+            let mut p: Bytes = list.with_capacity(n)
+            list.append(mut p, list.slice(pkt_buf, 0, n))
+            list.push(mut prime_pkts, take p)
+        }
+        let mut enc_target = opus_native.encoder(f, channels_enum)?
+        opus_native.set_bitrate(mut enc_target, 64000)?
+        let target_pcm = synth_sine_i16(target_frames * frame_samples, ch)
+        let mut target_pkts: List[Bytes] = list.with_capacity(target_frames)
+        for fi in 0u64 .. target_frames {
+            let start = fi * frame_bytes_i16
+            let n = opus_native.encode(mut enc_target, list.slice(target_pcm, start, start +
+                frame_bytes_i16), mut pkt_buf)?
+            let mut p: Bytes = list.with_capacity(n)
+            list.append(mut p, list.slice(pkt_buf, 0, n))
+            list.push(mut target_pkts, take p)
+        }
+        let mut dec_reset = opus_native.decoder(f, channels_enum)?
+        let mut dec_unreset = opus_native.decoder(f, channels_enum)?
+        let mut dec_fresh = opus_native.decoder(f, channels_enum)?
+        let mut pcm_reset = zero_bytes(frame_bytes_i16)
+        let mut pcm_unreset = zero_bytes(frame_bytes_i16)
+        let mut pcm_fresh = zero_bytes(frame_bytes_i16)
+        for fi in 0u64 .. prime_frames {
+            let _ = opus_native.decode_view(mut dec_reset, Some(view prime_pkts[fi]),
+                mut pcm_reset)?
+            let _ = opus_native.decode_view(mut dec_unreset, Some(view prime_pkts[fi]),
+                mut pcm_unreset)?
+        }
+        match (bound bytes 0 {
+            opus_native.decoder_reset(mut dec_reset)
+        }) {
+            Ok(Ok(())) => {},
+            Ok(Error(e)) => return Error(e),
+            Error(_) => fail("decoder_reset allocated under bound bytes 0"),
+        }
+        let mut unreset_diverged = false
+        for fi in 0u64 .. target_frames {
+            let n_r = opus_native.decode_view(mut dec_reset, Some(view target_pkts[fi]),
+                mut pcm_reset)?
+            let n_u = opus_native.decode_view(mut dec_unreset, Some(view target_pkts[fi]),
+                mut pcm_unreset)?
+            let n_f = opus_native.decode_view(mut dec_fresh, Some(view target_pkts[fi]),
+                mut pcm_fresh)?
+            if n_r != frame_samples || n_u != frame_samples || n_f != frame_samples {
+                fail("i16 decoder_reset frame sample count mismatch")
+            }
+            if pcm_unreset != pcm_fresh {
+                unreset_diverged = true
+            }
+            if pcm_reset != pcm_fresh {
+                fail("i16 PCM after decoder_reset is not bit-identical to a fresh decoder")
+            }
+        }
+        if !unreset_diverged {
+            fail("unreset primed i16 decoder matched fresh decoder; negative control ineffective")
+        }
+        let mut dec_reset_f = opus_native.decoder(f, channels_enum)?
+        let mut dec_unreset_f = opus_native.decoder(f, channels_enum)?
+        let mut dec_fresh_f = opus_native.decoder(f, channels_enum)?
+        let mut pcm_reset_f = zero_bytes(frame_bytes_f32)
+        let mut pcm_unreset_f = zero_bytes(frame_bytes_f32)
+        let mut pcm_fresh_f = zero_bytes(frame_bytes_f32)
+        for fi in 0u64 .. prime_frames {
+            let _ = opus_native.decode_view_f32(mut dec_reset_f, Some(view prime_pkts[fi]),
+                mut pcm_reset_f)?
+            let _ = opus_native.decode_view_f32(mut dec_unreset_f, Some(view prime_pkts[fi]),
+                mut pcm_unreset_f)?
+        }
+        match (bound bytes 0 {
+            opus_native.decoder_reset(mut dec_reset_f)
+        }) {
+            Ok(Ok(())) => {},
+            Ok(Error(e)) => return Error(e),
+            Error(_) => fail("decoder_reset (f32) allocated under bound bytes 0"),
+        }
+        let mut unreset_diverged_f = false
+        for fi in 0u64 .. target_frames {
+            let n_r = opus_native.decode_view_f32(mut dec_reset_f, Some(view target_pkts[fi]),
+                mut pcm_reset_f)?
+            let n_u = opus_native.decode_view_f32(mut dec_unreset_f, Some(view target_pkts[fi]),
+                mut pcm_unreset_f)?
+            let n_f = opus_native.decode_view_f32(mut dec_fresh_f, Some(view target_pkts[fi]),
+                mut pcm_fresh_f)?
+            if n_r != frame_samples || n_u != frame_samples || n_f != frame_samples {
+                fail("f32 decoder_reset frame sample count mismatch")
+            }
+            if pcm_unreset_f != pcm_fresh_f {
+                unreset_diverged_f = true
+            }
+            if pcm_reset_f != pcm_fresh_f {
+                fail("f32 PCM after decoder_reset is not bit-identical to a fresh decoder")
+            }
+        }
+        if !unreset_diverged_f {
+            fail("unreset primed f32 decoder matched fresh decoder; negative control ineffective")
+        }
+    }
+    let released_refused = match isolate(fn() -> i32 {
+        let mut err = b"\x00\x00\x00\x00"
+        let Some(p) = native.decoder_create(f, 1, mut err) else {
+            fail("decoder_create failed")
+        }
+        let stale = p
+        native.decoder_destroy(f, p)
+        native.decoder_reset(f, stale)
+    }) {
+        Ok(Error(causes)) => {
+            let mut matched = false
+            for cause in causes {
+                if let Fail(msg) = cause.kind {
+                    if msg == "foreign handle released" {
+                        matched = true
+                    }
+                }
+            }
+            matched
+        },
+        _ => false,
+    }
+    if !released_refused {
+        fail("resetting a released decoder handle did not refuse with foreign handle released")
+    }
+    Ok(())
+}

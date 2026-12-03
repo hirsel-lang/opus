@@ -10,6 +10,9 @@ pub fn decoder_create(f: Foreign[opus_native.Opus], channels: i32, mut err: Byte
 pub fn decoder_destroy(f: Foreign[opus_native.Opus], take dec: foreign.Ptr[
     opus_native.DecoderHandle])
 
+pub fn decoder_reset(f: Foreign[opus_native.Opus], dec: foreign.Ptr[opus_native.DecoderHandle]) ->
+    i32
+
 pub fn encode_i16(f: Foreign[opus_native.Opus], enc: foreign.Ptr[opus_native.EncoderHandle],
     channels: u32, frame_samples: u32, pcm: Bytes, mut out: Bytes) -> i32
 
