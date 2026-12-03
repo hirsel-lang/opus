@@ -2,7 +2,7 @@ pkg_v1.Workspace(
     members: ["opus_dnn"],
     root_package: Some(Package(
         name: "hirsel.ai/opus_native",
-        version: "1.1.0",
+        version: "1.2.0",
         min_hirsel: "0.4.4",
         description: Some(
             "Contained libopus 1.5.2 VoIP encoder and decoder (48 kHz mono/stereo, FEC, PLC and DTX).",
