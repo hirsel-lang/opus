@@ -27,7 +27,7 @@ pkg_v1.Package(
         ("native", Contained(
             symbols: "hopusdnn_",
             file: "native/opus_dnn.wasm",
-            sha256: "ba862a592715218c1c317e040a47f68b6d74f21054d3768cb91b89bff385ccfe",
+            sha256: "2e0f0c550a4aca76d89fb71185c1c786580e610661dce9261de6afb4181763c6",
         )),
     ]),
 )

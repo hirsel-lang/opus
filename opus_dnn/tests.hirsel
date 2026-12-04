@@ -968,3 +968,33 @@ fn law_decoder_reset_zero_alloc_and_bit_identical(f: Foreign[opus_dnn.Opus]) -> 
     }
     Ok(())
 }
+
+/// The first PCM call in a fresh test process has to fit a zero-byte funding
+/// scope with only the codec handles and caller buffers prepared.
+@test
+fn law_cold_pcm_with_preallocated_io(f: Foreign[opus_dnn.Opus]) -> Result[(), opus_dnn.Error] {
+    let mut enc = opus_dnn.encoder(f, Stereo)?
+    let mut dec = opus_dnn.decoder(f, Stereo)?
+    let input = synth_sine_i16(2880, 2)
+    let mut packet = zero_bytes(1275)
+    let mut pcm = zero_bytes(5760u64 * 2u64 * 4u64)
+    let encoded = bound bytes 0 {
+        opus_dnn.encode(mut enc, input, mut packet)
+    }
+    let n = result.unwrap(encoded)?
+    assert(n > 0u64 && n <= 1275u64)
+    let pkt = list.slice(packet, 0, n)
+    let decoded = bound bytes 0 {
+        opus_dnn.decode_view_f32(mut dec, Some(pkt), mut pcm)
+    }
+    assert(result.unwrap(decoded)? == 2880u64)
+    let mut has_signal = false
+    for i in 0u64 .. (2880u64 * 2u64) {
+        let bits: u32 = list.word_le(pcm, i * 4u64)
+        if float.gt(float.from_bits32(bits), 0.01f32) {
+            has_signal = true
+        }
+    }
+    assert(has_signal)
+    Ok(())
+}

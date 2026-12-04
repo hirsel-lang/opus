@@ -29,7 +29,7 @@ pkg_v1.Workspace(
             ("native", Contained(
                 symbols: "hopus_",
                 file: "native/opus.wasm",
-                sha256: "65ae01c0f8b6377e6ff3808a284c1b32b54c9ac25524743e5ae249c47672c9eb",
+                sha256: "05229362b2f8a236ff4264311fa00346c8e83aa44c60ed45078107c90ac4718c",
             )),
         ]),
     )),

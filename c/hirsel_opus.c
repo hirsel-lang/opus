@@ -15,25 +15,31 @@
 #define HOPUS_CAT(a, b) HOPUS_CAT2(a, b)
 #define HOPUS_FN(name) HOPUS_CAT(HOPUS_PREFIX, name)
 
-// All loans in one call share an aligned area owned by this Wasm instance.
-uint32_t HOPUS_FN(loan_area)(uint32_t bytes)
-{
-    static void *loans;
-    static uint32_t capacity;
-    uint32_t needed = bytes == 0 ? 1 : bytes;
-    if (needed > capacity) {
-        void *next = realloc(loans, needed);
-        if (!next)
-            return 0;
-        loans = next;
-        capacity = needed;
-    }
-    return (uint32_t)(uintptr_t)loans;
-}
-
 #define HOPUS_SAMPLE_RATE 48000
 #define HOPUS_MAX_SINGLE_FRAME_SAMPLES 2880u
 #define HOPUS_MAX_DECODE_SAMPLES 5760u
+/* One maximum stereo float decode and a 1275-byte packet, aligned by FFI-12. */
+#define HOPUS_PCM_LOAN_BYTES (HOPUS_MAX_DECODE_SAMPLES * 2u * 4u + 1280u)
+
+/* The contained runtime funds this storage when it instantiates the module.
+ * Larger caller buffers still use the ordinarily funded growth path. */
+uint32_t HOPUS_FN(loan_area)(uint32_t bytes)
+{
+    static _Alignas(8) uint8_t pcm_loans[HOPUS_PCM_LOAN_BYTES];
+    if (bytes <= sizeof(pcm_loans))
+        return (uint32_t)(uintptr_t)pcm_loans;
+
+    static void *loans;
+    static uint32_t capacity;
+    if (bytes > capacity) {
+        void *next = realloc(loans, bytes);
+        if (!next)
+            return 0;
+        loans = next;
+        capacity = bytes;
+    }
+    return (uint32_t)(uintptr_t)loans;
+}
 
 static void write_i32_le(uint8_t *out, uint32_t len, int32_t value)
 {

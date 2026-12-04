@@ -1,19 +1,23 @@
-# hirsel.lock: written by hirsel; do not edit.
-version = 2
-
-[[package]]
-id = "hirsel.ai/opus_dnn@1"
-version = "1.0.0"
-source = "member:opus_dnn"
-edges = ["std@1"]
-
-[[package]]
-id = "hirsel.ai/opus_native@1"
-version = "1.2.0"
-source = "member:."
-edges = ["std@1"]
-
-[[package]]
-id = "std@1"
-source = "toolchain"
-edges = []
+// hirsel.lock: written by hirsel; do not edit.
+pkg_v1.Lock(
+    packages: [
+        ("hirsel.ai/opus_dnn@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "opus_dnn",
+            ),
+            edges: ["std@1"],
+        )),
+        ("hirsel.ai/opus_native@1", LockRow(
+            kind: Member(
+                version: "1.2.0",
+                dir: ".",
+            ),
+            edges: ["std@1"],
+        )),
+        ("std@1", LockRow(
+            kind: Toolchain,
+            edges: [],
+        )),
+    ],
+)
