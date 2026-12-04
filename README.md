@@ -40,3 +40,34 @@ scripts/test-rfc8251.sh /tmp/rfc8251-work
 ```
 
 The RFC 8251 script checks every mono and stereo decode against Xiph's `opus_compare`.
+
+## Browser
+
+`web/opus.js` runs the same pinned `native/opus.wasm` in a browser, with the
+`opus_native.hirsel` API and argument checks (`loadOpus(url)`, then `encoder`,
+`decoder`, `encodeF32`, `decodeF32` with `null` for PLC, `decodeFecF32`, the
+encoder and decoder settings, and the DRED calls, which refuse with
+`Unimplemented`). Errors are thrown as `OpusError` with the same names.
+`web/contained.js` is the host: it admits the module by its SHA-256 pin and
+shape (FFI-11), answers the null WASI imports, lays out copied loans through
+`hopus_loan_area` and copies exclusive loans back only on a normal return
+(FFI-12), and discards the instance on a trap, orphaning its handles (FFI-13).
+It enforces no byte limit or step bound. Callers pass `Uint8Array` views of
+their own buffers, so decoding into a pooled PCM block allocates nothing in
+linear memory after the first call.
+
+Only the lean module is offered to browsers. `opus_dnn.wasm` is 5.4 MB, so a
+web build keeps decoder complexity below 5 and turns DRED off. The lean
+decoder still decodes `opus_dnn` packets that carry DRED; it ignores the
+extension.
+
+```sh
+web/test/run.sh   # needs node >= 22, $CHROME, cc, and $OPUS_RFC8251_DIR
+```
+
+`run.sh` checks that Chrome and the native contained runtime produce the same
+bytes for VoIP and music encode and for decode with PLC and FEC losses. It
+also checks that linear memory stays constant over the loan steady state, that
+pin and handle refusals work, and that discard behaves correctly on a trap.
+Then it decodes all 24 RFC 8251 streams in Chrome and scores them with
+`opus_compare`.

@@ -1,0 +1,176 @@
+// Native arm of the browser parity check (web/test/parity.mjs): encodes and
+// decodes fixed PCM through the contained modules and writes every packet
+// stream and decoded PCM for byte comparison with the browser arm.
+fn zero_bytes(size: u64) -> Bytes {
+    let mut b: Bytes = list.with_capacity(size)
+    list.fill(mut b, size, 0)
+    b
+}
+
+fn put_packet(mut stream: Bytes, out: Bytes, n: u64) {
+    let len: u32 = int.narrow(n)
+    list.put_word_le(mut stream, len)
+    list.append(mut stream, list.slice(out, 0, n))
+}
+
+// Splits a length-prefixed packet stream into its packets.
+fn packets(stream: Bytes) -> List[Bytes] {
+    let mut all: List[Bytes] = list.new()
+    let mut at = 0u64
+    while at < list.len(stream) {
+        let len: u32 = list.word_le(stream, at)
+        let n: u64 = int.widen(len)
+        let mut p: Bytes = list.with_capacity(n)
+        list.append(mut p, list.slice(stream, at + 4, at + 4 + n))
+        list.push(mut all, take p)
+        at = at + 4 + n
+    }
+    all
+}
+
+fn voice_settings(mut enc: opus_native.Encoder) -> Result[(), opus_native.Error] {
+    opus_native.set_bitrate(mut enc, 32000)?
+    opus_native.set_complexity(mut enc, 8)?
+    opus_native.set_fec(mut enc, false)?
+    opus_native.set_dtx(mut enc, true)?
+    opus_native.set_packet_loss_percent(mut enc, 20)
+}
+
+fn encode_lean(f: Foreign[opus_native.Opus], pcm: Bytes, channels: opus_native.Channels,
+    voice: bool) -> Result[Bytes, opus_native.Error] {
+    let mut enc = opus_native.encoder(f, channels)?
+    let frame = 960 * opus_native.encoder_channels(enc) * 4
+    if voice {
+        voice_settings(mut enc)?
+    } else {
+        opus_native.set_bitrate(mut enc, 96000)?
+        opus_native.set_complexity(mut enc, 10)?
+    }
+    let mut out = zero_bytes(1500)
+    let mut stream: Bytes = list.new()
+    let mut at = 0u64
+    while at + frame <= list.len(pcm) {
+        let mut chunk: Bytes = list.with_capacity(frame)
+        list.append(mut chunk, list.slice(pcm, at, at + frame))
+        let n = opus_native.encode_f32(mut enc, chunk, mut out)?
+        put_packet(mut stream, out, n)
+        at = at + frame
+    }
+    Ok(take stream)
+}
+
+fn encode_dnn(f: Foreign[opus_dnn.Opus], pcm: Bytes) -> Result[Bytes, opus_dnn.Error] {
+    let mut enc = opus_dnn.encoder(f, Mono)?
+    opus_dnn.set_bitrate(mut enc, 32000)?
+    opus_dnn.set_complexity(mut enc, 8)?
+    opus_dnn.set_fec(mut enc, false)?
+    opus_dnn.set_dtx(mut enc, true)?
+    opus_dnn.set_packet_loss_percent(mut enc, 20)?
+    opus_dnn.set_dred_duration(mut enc, 20)?
+    let mut out = zero_bytes(1500)
+    let mut stream: Bytes = list.new()
+    let mut at = 0u64
+    while at + 3840 <= list.len(pcm) {
+        let mut chunk: Bytes = list.with_capacity(3840)
+        list.append(mut chunk, list.slice(pcm, at, at + 3840))
+        let n = opus_dnn.encode_f32(mut enc, chunk, mut out)?
+        put_packet(mut stream, out, n)
+        at = at + 3840
+    }
+    Ok(take stream)
+}
+
+// Decodes with a fixed loss pattern: frame k is concealed (PLC) when
+// k % plc == plc_at, and recovered with FEC from packet k + 1 when
+// k % fec == fec_at; `plc` or `fec` of 0 disables that loss.
+fn decode_lean(f: Foreign[opus_native.Opus], stream: Bytes, channels: opus_native.Channels,
+    complexity: i32, plc: u64, fec: u64) -> Result[Bytes, opus_native.Error] {
+    let mut dec = opus_native.decoder(f, channels)?
+    opus_native.set_decoder_complexity(mut dec, complexity)?
+    let stride = opus_native.decoder_channels(dec) * 4
+    let mut pcm = zero_bytes(5760 * stride)
+    let mut frame = zero_bytes(960 * stride)
+    let mut out: Bytes = list.new()
+    let all = packets(stream)
+    let total = list.len(all)
+    for k in 0u64 .. total {
+        if plc != 0 && k % plc == 3 {
+            let n = opus_native.decode_view_f32(mut dec, None, mut frame)?
+            list.append(mut out, list.slice(frame, 0, n * stride))
+        } else if fec != 0 && k % fec == 5 && k + 1 < total {
+            let next = match list.get(all, k + 1) {
+                Some(p) => p,
+                None => fail("packet index"),
+            }
+            let n = opus_native.decode_fec_f32(mut dec, next, mut frame)?
+            list.append(mut out, list.slice(frame, 0, n * stride))
+        } else {
+            let p = match list.get(all, k) {
+                Some(p) => p,
+                None => fail("packet index"),
+            }
+            let n = opus_native.decode_view_f32(mut dec, Some(view p), mut pcm)?
+            list.append(mut out, list.slice(pcm, 0, n * stride))
+        }
+    }
+    Ok(take out)
+}
+
+fn lean_err(e: opus_native.Error) -> String {
+    let mut s: String = string.with_capacity(32)
+    string.push(mut s, "lean opus error ")
+    string.push_i64(mut s, int.widen(opus_native.error_code(e)))
+    s
+}
+
+fn write(d: Dir, name: String, b: Bytes) -> Result[(), String] waits {
+    match std.file.write(d, name, b) {
+        Ok(()) => Ok(()),
+        Error(_) => Error("write failed"),
+    }
+}
+
+fn read(d: Dir, name: String) -> Result[Bytes, String] waits {
+    let mut b: Bytes = list.new()
+    match std.file.read(d, mut b, name) {
+        Ok(()) => Ok(take b),
+        Error(_) => Error("read failed"),
+    }
+}
+
+pub fn main(f: Foreign[opus_native.Opus], g: Foreign[opus_dnn.Opus], d: Dir) -> Result[(),
+    String] waits {
+    let voice = read(d, "voice.f32")?
+    let music = read(d, "music.f32")?
+    let voice_pkt = match encode_lean(f, voice, Mono, true) {
+        Ok(take s) => take s,
+        Error(e) => return Error(lean_err(e)),
+    }
+    write(d, "voice.pkt", voice_pkt)?
+    let voice_dec = match decode_lean(f, voice_pkt, Mono, 0, 13, 11) {
+        Ok(take s) => take s,
+        Error(e) => return Error(lean_err(e)),
+    }
+    write(d, "voice.dec", voice_dec)?
+    let music_pkt = match encode_lean(f, music, Stereo, false) {
+        Ok(take s) => take s,
+        Error(e) => return Error(lean_err(e)),
+    }
+    write(d, "music.pkt", music_pkt)?
+    let music_dec = match decode_lean(f, music_pkt, Stereo, 0, 17, 0) {
+        Ok(take s) => take s,
+        Error(e) => return Error(lean_err(e)),
+    }
+    write(d, "music.dec", music_dec)?
+    let dnn_pkt = match encode_dnn(g, voice) {
+        Ok(take s) => take s,
+        Error(_) => return Error("dnn opus error"),
+    }
+    write(d, "dnn.pkt", dnn_pkt)?
+    let dnn_dec = match decode_lean(f, dnn_pkt, Mono, 0, 0, 0) {
+        Ok(take s) => take s,
+        Error(e) => return Error(lean_err(e)),
+    }
+    write(d, "dnn_lean.dec", dnn_dec)?
+    Ok(())
+}
