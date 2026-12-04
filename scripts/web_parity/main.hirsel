@@ -138,6 +138,24 @@ fn read(d: Dir, name: String) -> Result[Bytes, String] waits {
     }
 }
 
+// The desktop decoder for `opus_dnn` packets, at complexity 0, for comparison
+// with the lean decode of the same packets.
+fn decode_dnn(g: Foreign[opus_dnn.Opus], stream: Bytes) -> Result[Bytes, opus_dnn.Error] {
+    let mut dec = opus_dnn.decoder(g, Mono)?
+    let mut pcm = zero_bytes(5760 * 4)
+    let mut out: Bytes = list.new()
+    let all = packets(stream)
+    for k in 0u64 .. list.len(all) {
+        let p = match list.get(all, k) {
+            Some(p) => p,
+            None => fail("packet index"),
+        }
+        let n = opus_dnn.decode_view_f32(mut dec, Some(view p), mut pcm)?
+        list.append(mut out, list.slice(pcm, 0, n * 4))
+    }
+    Ok(take out)
+}
+
 pub fn main(f: Foreign[opus_native.Opus], g: Foreign[opus_dnn.Opus], d: Dir) -> Result[(),
     String] waits {
     let voice = read(d, "voice.f32")?
@@ -172,5 +190,10 @@ pub fn main(f: Foreign[opus_native.Opus], g: Foreign[opus_dnn.Opus], d: Dir) -> 
         Error(e) => return Error(lean_err(e)),
     }
     write(d, "dnn_lean.dec", dnn_dec)?
+    let dnn_ref = match decode_dnn(g, dnn_pkt) {
+        Ok(take s) => take s,
+        Error(_) => return Error("dnn opus decode error"),
+    }
+    write(d, "dnn_dnn.dec", dnn_ref)?
     Ok(())
 }

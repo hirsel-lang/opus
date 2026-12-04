@@ -22,6 +22,7 @@ export async function run() {
 
   function encode(pcm, channels, isVoice) {
     const enc = opus.encoder(channels), frame = 960 * enc.channels * 4;
+    mark(`created encoder ${channels}`);
     if (isVoice) { opus.setBitrate(enc, 32000); opus.setComplexity(enc, 8); opus.setFec(enc, false); opus.setDtx(enc, true); opus.setPacketLossPercent(enc, 20); }
     else { opus.setBitrate(enc, 96000); opus.setComplexity(enc, 10); }
     const out = new Uint8Array(1500), parts = [];
@@ -38,6 +39,7 @@ export async function run() {
   // Same loss pattern as scripts/web_parity/main.hirsel decode_lean.
   function decode(stream, channels, plc, fec) {
     const dec = opus.decoder(channels), stride = dec.channels * 4;
+    mark(`created decoder ${channels}`);
     const pcm = new Uint8Array(5760 * stride), frame = new Uint8Array(960 * stride), parts = [];
     const all = packets(stream);
     all.forEach((p, k) => {

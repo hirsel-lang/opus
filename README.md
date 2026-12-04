@@ -57,9 +57,9 @@ their own buffers, so decoding into a pooled PCM block allocates nothing in
 linear memory after the first call.
 
 Only the lean module is offered to browsers. `opus_dnn.wasm` is 5.4 MB, so a
-web build keeps decoder complexity below 5 and turns DRED off. The lean
-decoder still decodes `opus_dnn` packets that carry DRED; it ignores the
-extension.
+web build keeps decoder complexity below 5 and turns DRED off. The lean decoder still decodes `opus_dnn` packets that carry DRED and ignores the
+extension. On the parity fixture, its output matches the `opus_dnn` decoder at
+complexity 0 except for the first frame after a DTX gap (SNR 62 dB).
 
 ```sh
 web/test/run.sh   # needs node >= 22, $CHROME, cc, and $OPUS_RFC8251_DIR

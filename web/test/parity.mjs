@@ -23,11 +23,23 @@ try {
     const got = Buffer.from(r[key], 'base64'), want = readFileSync(join(dir, file));
     check(got.equals(want), `${file} browser == native`, `${got.length} B sha256 ${sha(got)} / ${sha(want)}`);
   }
+  // The desktop (opus_dnn) decoder is the reference for DRED-bearing packets.
+  {
+    const lean = new Float32Array(Buffer.from(r.dnnLeanDec, 'base64').buffer.slice(0));
+    const ref = new Float32Array(readFileSync(join(dir, 'dnn_dnn.dec')).buffer.slice(0));
+    let se = 0, ss = 0;
+    const frames = new Set();
+    for (let i = 0; i < ref.length; i++) { const e = lean[i] - ref[i]; se += e * e; ss += ref[i] * ref[i]; if (e) frames.add(Math.floor(i / 960)); }
+    const snr = se ? 10 * Math.log10(ss / se) : Infinity;
+    check(lean.length === ref.length && snr >= 50, 'lean decode of opus_dnn DRED packets matches the opus_dnn decoder',
+      `${frames.size} of ${ref.length / 960} frames differ, SNR ${snr.toFixed(1)} dB`);
+  }
   const mem = new Map(r.memory);
   const loanPhase = r.memory.filter(([l]) => !l.startsWith('steady'));
   console.log('memory', JSON.stringify(r.memory));
   check(mem.get('steady start') === mem.get('steady end'), 'linear memory constant over 2000 max-buffer decodes');
-  check(loanPhase.every(([l, b], i) => !l.startsWith('last') || b === loanPhase[i - 1][1]), 'no growth between first and last call of each stream');
+  check(loanPhase.every(([l, b], i) => l.startsWith('created') || b === loanPhase[i - 1][1]),
+    'no growth from creation through the first (cold) loan to the last call of each stream');
   check(r.refusals.decoder_complexity_lace === 'Unimplemented', 'lean refuses LACE decoder complexity', r.refusals.decoder_complexity_lace);
   check(r.refusals.dred_decoder === 'Unimplemented' && r.refusals.dred_alloc === 'Unimplemented', 'lean refuses DRED decoder and state');
   console.log('lean set_dred_duration:', r.refusals.encoder_dred_duration);
