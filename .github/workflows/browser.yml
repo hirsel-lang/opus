@@ -1,0 +1,47 @@
+name: Browser RFC 8251
+
+on:
+  pull_request:
+    paths: &paths
+      - 'web/**'
+      - 'native/**'
+      - '*.hirsel'
+      - 'hirsel.hcfg'
+      - 'hirsel.lock'
+      - 'scripts/**'
+      - '.github/workflows/browser.yml'
+  push:
+    branches: [main]
+    paths: *paths
+  schedule:
+    - cron: '35 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Fetch locked dependencies
+        run: hirsel fetch . --locked
+      - name: Install the pinned Playwright and its browsers
+        working-directory: web/test
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium firefox
+      - name: Decode the RFC 8251 vectors natively and in Chromium and Firefox
+        run: web/test/browser.sh "$RUNNER_TEMP/rfc8251"

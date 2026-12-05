@@ -1,22 +1,26 @@
-// Runs page.js in Chrome against the native arm's outputs in <dir> (see
+// Runs page.js in Chromium against the native arm's outputs in <dir> (see
 // native.sh) and requires byte equality plus the host properties it reports.
 // Usage: node parity.mjs <dir>
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { serve, launch, page } from './cdp.mjs';
+import { serve, launch } from './serve.mjs';
 
 const dir = process.argv[2];
 const repo = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const { server, origin } = await serve({ '/web/': join(repo, 'web'), '/native/': join(repo, 'native'), '/data/': dir });
-const chrome = await launch();
+const chromium = await launch('chromium');
 let failed = false;
 const check = (ok, what, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${detail ? ' ' + detail : ''}`); if (!ok) failed = true; };
 try {
-  const p = await page(chrome.browser, `${origin}/web/test/blank.html`);
-  const r = await p.evaluate(`import('/web/test/page.js').then((m) => m.run())`);
-  console.log(`chrome ${chrome.version.product}`);
+  const p = await chromium.newPage();
+  const logs = [];
+  p.on('console', (m) => logs.push(m.text()));
+  p.on('pageerror', (e) => logs.push('EXCEPTION ' + e));
+  await p.goto(`${origin}/web/test/blank.html`);
+  const r = await p.evaluate(() => import('/web/test/page.js').then((m) => m.run()));
+  console.log(`chromium ${chromium.version()}`);
   const sha = (b) => createHash('sha256').update(b).digest('hex').slice(0, 16);
   for (const [key, file] of [['voicePkt', 'voice.pkt'], ['voiceDec', 'voice.dec'], ['musicPkt', 'music.pkt'],
     ['musicDec', 'music.dec'], ['dnnLeanDec', 'dnn_lean.dec']]) {
@@ -52,9 +56,9 @@ try {
   check(d.orphan === 'foreign instance discarded', 'handle of discarded instance orphaned');
   check(d.generation === 2 && d.fresh === 2, 'next call instantiates a fresh generation (make + bump from zero)');
   check(d.exit === 'contained trap: exit 7', 'proc_exit is the trap exit c');
-  if (p.logs.length) console.log('page logs', p.logs);
+  if (logs.length) console.log('page logs', logs);
 } finally {
-  await chrome.close();
+  await chromium.close();
   server.close();
 }
 process.exitCode = failed ? 1 : 0;

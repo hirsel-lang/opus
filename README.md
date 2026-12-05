@@ -62,12 +62,21 @@ extension. On the parity fixture, its output matches the `opus_dnn` decoder at
 complexity 0 except for the first frame after a DTX gap (SNR 62 dB).
 
 ```sh
-web/test/run.sh   # needs node >= 22, $CHROME, cc, and $OPUS_RFC8251_DIR
+(cd web/test && npm ci)   # pinned Playwright
+web/test/browser.sh       # RFC 8251: native vs Chromium and Firefox, byte for byte
+web/test/run.sh           # parity.mjs, then browser.sh
 ```
 
-`run.sh` checks that Chrome and the native contained runtime produce the same
-bytes for VoIP and music encode and for decode with PLC and FEC losses. It
-also checks that linear memory stays constant over the loan steady state, that
-pin and handle refusals work, and that discard behaves correctly on a trap.
-Then it decodes all 24 RFC 8251 streams in Chrome and scores them with
-`opus_compare`.
+`browser.sh` decodes the 12 RFC 8251 vectors (archive pinned by SHA-256 in
+`scripts/test-rfc8251.sh`) with the native decoder and scores them with
+`opus_compare`, then decodes them in Chromium and Firefox through
+`web/opus.js`. Every stream must equal the native PCM byte for byte and pass
+`opus_compare`; anything short of 12 of 12 vectors per browser is red. The
+`Browser RFC 8251` workflow runs it on changes to the web build or the decoder
+and nightly. `$CHROME` and `$FIREFOX` select local binaries instead of
+Playwright's; `$OPUS_BROWSERS` picks the browsers.
+
+`run.sh` also checks that Chromium and the native contained runtime produce the
+same bytes for VoIP and music encode and for decode with PLC and FEC losses,
+that linear memory stays constant over the loan steady state, that pin and
+handle refusals work, and that discard behaves correctly on a trap.

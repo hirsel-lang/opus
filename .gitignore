@@ -2,3 +2,4 @@
 .hirsel-core/
 *.hpkg
 /tmp/
+node_modules/
