@@ -1,53 +1,52 @@
 name: Package laws
+
 on:
   pull_request:
   push:
     branches: [main]
     tags: ['v*']
+  schedule:
+    - cron: '5 2 * * *'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: laws-${{ github.ref }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
-
-env:
-  HIRSEL_VERSION: v0.4.2-pre
-  HIRSEL_DARWIN_SHA256: '8ef8badb87fcbd9a9ce2cd600b29cd62647de96be5b6a88982ff2080cb35c188'
-
 jobs:
-  released-toolchain:
-    uses: hirsel-lang/.github/.github/workflows/released-toolchain.yml@main
+  laws:
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@main
+    with:
+      paths: |-
+        .
+        opus_dnn
+      checks: |
+        hirsel fmt --check --signatures .
+        hirsel pack . --frozen -o "$RUNNER_TEMP/opus_native.hpkg"
+        hirsel pack opus_dnn --frozen -o "$RUNNER_TEMP/opus_dnn.hpkg"
 
-  linux:
+  conformance:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@c0d19bc1976d1e777f43f163c7fe201866ac9b8c # v0.4.4-pre
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@main
       - name: Fetch locked dependencies
         run: hirsel fetch . --locked
-      - name: Format, check, audit, laws, and pack
-        run: |
-          set -eu
-          hirsel fmt --check --signatures .
-          hirsel check . --frozen
-          hirsel check opus_dnn --frozen
-          hirsel audit . --frozen
-          hirsel audit opus_dnn --frozen
-          hirsel test . --locked --rerun --test-timeout 300
-          hirsel test opus_dnn --locked --rerun --test-timeout 300
-          hirsel pack . --frozen -o "$RUNNER_TEMP/opus_native.hpkg"
-          hirsel pack opus_dnn --frozen -o "$RUNNER_TEMP/opus_dnn.hpkg"
       - name: Run full 12-vector RFC 8251 conformance suite
         run: scripts/test-rfc8251.sh "$RUNNER_TEMP/rfc8251"
 
   darwin:
     runs-on: macos-26
+    # Darwin keeps its own release pin until a qualified release ships a Darwin asset (G-49).
+    env:
+      HIRSEL_VERSION: v0.4.2-pre
+      HIRSEL_DARWIN_SHA256: '8ef8badb87fcbd9a9ce2cd600b29cd62647de96be5b6a88982ff2080cb35c188'
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
