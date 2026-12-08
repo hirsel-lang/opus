@@ -1,6 +1,7 @@
 @test
-fn law_neural_tools_refuse_without_weights(f: Foreign[opus_native.Opus]) -> Result[(),
-    opus_native.Error] {
+fn law_neural_tools_refuse_without_weights(
+    f: Foreign[opus_native.Opus],
+) -> Result[(), opus_native.Error] {
     let mut enc = opus_native.encoder(f, Mono)?
     let mut dec = opus_native.decoder(f, Mono)?
     let Error(Unimplemented) = opus_native.set_dred_duration(mut enc, 20) else {

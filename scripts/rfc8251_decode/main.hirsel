@@ -4,8 +4,11 @@ fn zero_bytes(size: u64) -> Bytes {
     b
 }
 
-fn decode_stream(f: Foreign[opus_native.Opus], bits: Bytes, channels: opus_native.Channels) ->
-    Result[Bytes, opus_native.Error] {
+fn decode_stream(
+    f: Foreign[opus_native.Opus],
+    bits: Bytes,
+    channels: opus_native.Channels,
+) -> Result[Bytes, opus_native.Error] {
     let ch: u64 = match channels {
         Mono => 1,
         Stereo => 2,
@@ -26,8 +29,11 @@ fn decode_stream(f: Foreign[opus_native.Opus], bits: Bytes, channels: opus_nativ
         if end > total {
             fail("truncated RFC 8251 packet payload")
         }
-        let samples = opus_native.decode_view(mut dec, Some(list.slice(bits, at + 8, end)),
-            mut pcm)?
+        let samples = opus_native.decode_view(
+            mut dec,
+            Some(list.slice(bits, at + 8, end)),
+            mut pcm,
+        )?
         list.append(mut out, list.slice(pcm, 0, samples * stride))
         at = end
     }

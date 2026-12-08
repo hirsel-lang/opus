@@ -72,8 +72,13 @@ fn synth_sine_f32(total_samples: u64, channels: u64) -> Bytes {
 // Hand-derived SNR oracle: skips warmup frames, aligns by searching the causal
 // codec delay window [0 .. max_lag] around OPUS_GET_LOOKAHEAD to account for
 // SILK/Hybrid filter group delay, and returns 10 * log10(signal / error) dB.
-fn best_aligned_snr_db(orig: List[f64], dec: List[f64], channels: u64, skip_samples: u64,
-    max_lag: u64) -> f64 {
+fn best_aligned_snr_db(
+    orig: List[f64],
+    dec: List[f64],
+    channels: u64,
+    skip_samples: u64,
+    max_lag: u64,
+) -> f64 {
     let total = list.len(orig) / channels
     let end = total - max_lag
     let mut best_snr: f64 = -1000.0
@@ -151,8 +156,11 @@ fn law_round_trip_sine_440hz_i16(f: Foreign[opus_native.Opus]) -> Result[(), opu
         let mut decoded_all: Bytes = list.with_capacity(total_samples * ch * 2)
         for fi in 0u64 .. frames {
             let start = fi * frame_bytes
-            let n = opus_native.encode(mut enc, list.slice(input, start, start + frame_bytes),
-                mut pkt_buf)?
+            let n = opus_native.encode(
+                mut enc,
+                list.slice(input, start, start + frame_bytes),
+                mut pkt_buf,
+            )?
             if n == 0 || n > 1500 {
                 fail("encoded packet size out of bounds")
             }
@@ -201,10 +209,16 @@ fn law_round_trip_sine_440hz_f32(f: Foreign[opus_native.Opus]) -> Result[(), opu
         let mut decoded_all: Bytes = list.with_capacity(total_samples * ch * 4)
         for fi in 0u64 .. frames {
             let start = fi * frame_bytes
-            let n = opus_native.encode_f32(mut enc, list.slice(input, start, start + frame_bytes),
-                mut pkt_buf)?
-            let got = opus_native.decode_view_f32(mut dec, Some(list.slice(pkt_buf, 0, n)),
-                mut pcm_buf)?
+            let n = opus_native.encode_f32(
+                mut enc,
+                list.slice(input, start, start + frame_bytes),
+                mut pkt_buf,
+            )?
+            let got = opus_native.decode_view_f32(
+                mut dec,
+                Some(list.slice(pkt_buf, 0, n)),
+                mut pcm_buf,
+            )?
             if got != frame_samples {
                 fail("decoded f32 frame sample count mismatch")
             }
@@ -227,8 +241,9 @@ fn law_round_trip_sine_440hz_f32(f: Foreign[opus_native.Opus]) -> Result[(), opu
 /// non-NULL empty pointer instead of NULL to opus_decode, or emitting silence
 /// on the first concealed frame after active speech/tone.
 @test
-fn law_lost_packet_plc_yields_full_frame(f: Foreign[opus_native.Opus]) -> Result[(),
-    opus_native.Error] {
+fn law_lost_packet_plc_yields_full_frame(
+    f: Foreign[opus_native.Opus],
+) -> Result[(), opus_native.Error] {
     let valid_sizes: Inline[u64, 6] = [120, 240, 480, 960, 1920, 2880]
     for ch_idx in 0u64 .. 2 {
         let (channels_enum, ch): (opus_native.Channels, u64) = if ch_idx == 0 {
@@ -246,12 +261,21 @@ fn law_lost_packet_plc_yields_full_frame(f: Foreign[opus_native.Opus]) -> Result
         let mut pcm_f32 = zero_bytes(960 * ch * 4)
         for fi in 0u64 .. 10 {
             let start = fi * stride_20_i16
-            let n = opus_native.encode(mut enc, list.slice(prime, start, start + stride_20_i16),
-                mut pkt_buf)?
-            let _ = opus_native.decode_view(mut dec_i16, Some(list.slice(pkt_buf, 0, n)),
-                mut pcm_i16)?
-            let _ = opus_native.decode_view_f32(mut dec_f32, Some(list.slice(pkt_buf, 0, n)),
-                mut pcm_f32)?
+            let n = opus_native.encode(
+                mut enc,
+                list.slice(prime, start, start + stride_20_i16),
+                mut pkt_buf,
+            )?
+            let _ = opus_native.decode_view(
+                mut dec_i16,
+                Some(list.slice(pkt_buf, 0, n)),
+                mut pcm_i16,
+            )?
+            let _ = opus_native.decode_view_f32(
+                mut dec_f32,
+                Some(list.slice(pkt_buf, 0, n)),
+                mut pcm_f32,
+            )?
         }
         // First lost 20 ms frame must yield a full 960-sample frame with non-zero PLC synthesis.
         let mut plc_i16 = zero_bytes(stride_20_i16)
@@ -351,8 +375,11 @@ fn law_fec_recovery(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.Erro
     let mut pkt_buf = zero_bytes(1500)
     for fi in 0u64 .. 8 {
         let start = fi * frame_bytes
-        let n = opus_native.encode(mut enc, list.slice(input, start, start + frame_bytes),
-            mut pkt_buf)?
+        let n = opus_native.encode(
+            mut enc,
+            list.slice(input, start, start + frame_bytes),
+            mut pkt_buf,
+        )?
         let mut p: Bytes = list.with_capacity(n)
         list.append(mut p, list.slice(pkt_buf, 0, n))
         list.push(mut pkts, take p)
@@ -392,11 +419,34 @@ fn law_fec_recovery(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.Erro
 /// Catches: missing or incomplete Hirsel-side frame-size validation leaking
 /// invalid durations into libopus or producing silent partial-frame corruption.
 @test
-fn law_invalid_frame_size_refused_before_native(f: Foreign[opus_native.Opus]) -> Result[(),
-    opus_native.Error] {
+fn law_invalid_frame_size_refused_before_native(
+    f: Foreign[opus_native.Opus],
+) -> Result[(), opus_native.Error] {
     let valid_sizes: Inline[u64, 6] = [120, 240, 480, 960, 1920, 2880]
-    let invalid_sizes: Inline[u64, 19] = [0, 1, 60, 119, 121, 239, 241, 479, 481, 959, 961, 1440,
-        1919, 1921, 2879, 2881, 3840, 4800, 5760]
+    let invalid_sizes: Inline[
+        u64,
+        19,
+    ] = [
+        0,
+        1,
+        60,
+        119,
+        121,
+        239,
+        241,
+        479,
+        481,
+        959,
+        961,
+        1440,
+        1919,
+        1921,
+        2879,
+        2881,
+        3840,
+        4800,
+        5760,
+    ]
     for i in 0u64 .. 6 {
         if !opus_native.is_valid_frame_samples(valid_sizes[i]) {
             fail("valid frame duration rejected by is_valid_frame_samples")
@@ -469,8 +519,9 @@ fn law_invalid_frame_size_refused_before_native(f: Foreign[opus_native.Opus]) ->
 /// Catches: wrong opus_defines.h error code mapping, silent CTL failure, or UB
 /// when a caller passes an unaligned byte slice view.
 @test
-fn law_ctls_typed_errors_and_unaligned_views(f: Foreign[opus_native.Opus]) -> Result[(),
-    opus_native.Error] {
+fn law_ctls_typed_errors_and_unaligned_views(
+    f: Foreign[opus_native.Opus],
+) -> Result[(), opus_native.Error] {
     // Exhaustive error code round-trip for every libopus error code (-1..-7).
     for i in 1i32 .. 8 {
         let code = 0i32 - i
@@ -573,8 +624,10 @@ fn opus_compare_quality(ref_stereo_bytes: Bytes, test_bytes: Bytes, channels: u6
             list.push(mut y, yv)
         }
     }
-    let bands: Inline[u64, 22] = [0, 2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 68, 80,
-        96, 120, 156, 200]
+    let bands: Inline[
+        u64,
+        22,
+    ] = [0, 2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 68, 80, 96, 120, 156, 200]
     let nbands = 21u64
     let nfreqs = 240u64
     let win = 480u64
@@ -755,8 +808,11 @@ fn opus_compare_quality(ref_stereo_bytes: Bytes, test_bytes: Bytes, channels: u6
     100.0 * (1.0 - 0.5 * std.float.ln(1.0 + final_err) / LN_1_13)
 }
 
-fn decode_opus_demo_bitstream(f: Foreign[opus_native.Opus], bits: Bytes,
-    channels: opus_native.Channels) -> Result[Bytes, opus_native.Error] {
+fn decode_opus_demo_bitstream(
+    f: Foreign[opus_native.Opus],
+    bits: Bytes,
+    channels: opus_native.Channels,
+) -> Result[Bytes, opus_native.Error] {
     let ch: u64 = match channels {
         Mono => 1,
         Stereo => 2,
@@ -777,16 +833,22 @@ fn decode_opus_demo_bitstream(f: Foreign[opus_native.Opus], bits: Bytes,
         if end > total {
             fail("truncated RFC 8251 packet payload")
         }
-        let samples = opus_native.decode_view(mut dec, Some(list.slice(bits, at + 8, end)),
-            mut pcm_buf)?
+        let samples = opus_native.decode_view(
+            mut dec,
+            Some(list.slice(bits, at + 8, end)),
+            mut pcm_buf,
+        )?
         list.append(mut out, list.slice(pcm_buf, 0, samples * stride))
         at = end
     }
     Ok(take out)
 }
 
-fn check_rfc8251_pair(f: Foreign[opus_native.Opus], bits: Bytes, ref_pcm: Bytes) -> Result[(),
-    opus_native.Error] {
+fn check_rfc8251_pair(
+    f: Foreign[opus_native.Opus],
+    bits: Bytes,
+    ref_pcm: Bytes,
+) -> Result[(), opus_native.Error] {
     let decoded_stereo = decode_opus_demo_bitstream(f, bits, Stereo)?
     let q_stereo = opus_compare_quality(ref_pcm, decoded_stereo, 2)
     if float.lt(q_stereo, 0.0) {
@@ -825,8 +887,9 @@ fn law_rfc8251_vectors(f: Foreign[opus_native.Opus]) -> Result[(), opus_native.E
 /// 3. Resetting an already-released decoder handle refuses cleanly via FFI-6
 ///    preflight (`Fail("foreign handle released")`) without entering native code.
 @test
-fn law_decoder_reset_zero_alloc_and_bit_identical(f: Foreign[opus_native.Opus]) -> Result[(),
-    opus_native.Error] {
+fn law_decoder_reset_zero_alloc_and_bit_identical(
+    f: Foreign[opus_native.Opus],
+) -> Result[(), opus_native.Error] {
     let frame_samples = 960u64
     let prime_frames = 10u64
     let target_frames = 4u64
@@ -845,8 +908,11 @@ fn law_decoder_reset_zero_alloc_and_bit_identical(f: Foreign[opus_native.Opus]) 
         let mut prime_pkts: List[Bytes] = list.with_capacity(prime_frames)
         for fi in 0u64 .. prime_frames {
             let start = fi * frame_bytes_i16
-            let n = opus_native.encode(mut enc_prime, list.slice(prime_pcm, start, start +
-                frame_bytes_i16), mut pkt_buf)?
+            let n = opus_native.encode(
+                mut enc_prime,
+                list.slice(prime_pcm, start, start + frame_bytes_i16),
+                mut pkt_buf,
+            )?
             let mut p: Bytes = list.with_capacity(n)
             list.append(mut p, list.slice(pkt_buf, 0, n))
             list.push(mut prime_pkts, take p)
@@ -857,8 +923,11 @@ fn law_decoder_reset_zero_alloc_and_bit_identical(f: Foreign[opus_native.Opus]) 
         let mut target_pkts: List[Bytes] = list.with_capacity(target_frames)
         for fi in 0u64 .. target_frames {
             let start = fi * frame_bytes_i16
-            let n = opus_native.encode(mut enc_target, list.slice(target_pcm, start, start +
-                frame_bytes_i16), mut pkt_buf)?
+            let n = opus_native.encode(
+                mut enc_target,
+                list.slice(target_pcm, start, start + frame_bytes_i16),
+                mut pkt_buf,
+            )?
             let mut p: Bytes = list.with_capacity(n)
             list.append(mut p, list.slice(pkt_buf, 0, n))
             list.push(mut target_pkts, take p)
@@ -870,26 +939,43 @@ fn law_decoder_reset_zero_alloc_and_bit_identical(f: Foreign[opus_native.Opus]) 
         let mut pcm_unreset = zero_bytes(frame_bytes_i16)
         let mut pcm_fresh = zero_bytes(frame_bytes_i16)
         for fi in 0u64 .. prime_frames {
-            let _ = opus_native.decode_view(mut dec_reset, Some(view prime_pkts[fi]),
-                mut pcm_reset)?
-            let _ = opus_native.decode_view(mut dec_unreset, Some(view prime_pkts[fi]),
-                mut pcm_unreset)?
+            let _ = opus_native.decode_view(
+                mut dec_reset,
+                Some(view prime_pkts[fi]),
+                mut pcm_reset,
+            )?
+            let _ = opus_native.decode_view(
+                mut dec_unreset,
+                Some(view prime_pkts[fi]),
+                mut pcm_unreset,
+            )?
         }
-        match (bound bytes 0 {
-            opus_native.decoder_reset(mut dec_reset)
-        }) {
+        match (
+            bound bytes 0 {
+                opus_native.decoder_reset(mut dec_reset)
+            }
+        ) {
             Ok(Ok(())) => {},
             Ok(Error(e)) => return Error(e),
             Error(_) => fail("decoder_reset allocated under bound bytes 0"),
         }
         let mut unreset_diverged = false
         for fi in 0u64 .. target_frames {
-            let n_r = opus_native.decode_view(mut dec_reset, Some(view target_pkts[fi]),
-                mut pcm_reset)?
-            let n_u = opus_native.decode_view(mut dec_unreset, Some(view target_pkts[fi]),
-                mut pcm_unreset)?
-            let n_f = opus_native.decode_view(mut dec_fresh, Some(view target_pkts[fi]),
-                mut pcm_fresh)?
+            let n_r = opus_native.decode_view(
+                mut dec_reset,
+                Some(view target_pkts[fi]),
+                mut pcm_reset,
+            )?
+            let n_u = opus_native.decode_view(
+                mut dec_unreset,
+                Some(view target_pkts[fi]),
+                mut pcm_unreset,
+            )?
+            let n_f = opus_native.decode_view(
+                mut dec_fresh,
+                Some(view target_pkts[fi]),
+                mut pcm_fresh,
+            )?
             if n_r != frame_samples || n_u != frame_samples || n_f != frame_samples {
                 fail("i16 decoder_reset frame sample count mismatch")
             }
@@ -910,26 +996,43 @@ fn law_decoder_reset_zero_alloc_and_bit_identical(f: Foreign[opus_native.Opus]) 
         let mut pcm_unreset_f = zero_bytes(frame_bytes_f32)
         let mut pcm_fresh_f = zero_bytes(frame_bytes_f32)
         for fi in 0u64 .. prime_frames {
-            let _ = opus_native.decode_view_f32(mut dec_reset_f, Some(view prime_pkts[fi]),
-                mut pcm_reset_f)?
-            let _ = opus_native.decode_view_f32(mut dec_unreset_f, Some(view prime_pkts[fi]),
-                mut pcm_unreset_f)?
+            let _ = opus_native.decode_view_f32(
+                mut dec_reset_f,
+                Some(view prime_pkts[fi]),
+                mut pcm_reset_f,
+            )?
+            let _ = opus_native.decode_view_f32(
+                mut dec_unreset_f,
+                Some(view prime_pkts[fi]),
+                mut pcm_unreset_f,
+            )?
         }
-        match (bound bytes 0 {
-            opus_native.decoder_reset(mut dec_reset_f)
-        }) {
+        match (
+            bound bytes 0 {
+                opus_native.decoder_reset(mut dec_reset_f)
+            }
+        ) {
             Ok(Ok(())) => {},
             Ok(Error(e)) => return Error(e),
             Error(_) => fail("decoder_reset (f32) allocated under bound bytes 0"),
         }
         let mut unreset_diverged_f = false
         for fi in 0u64 .. target_frames {
-            let n_r = opus_native.decode_view_f32(mut dec_reset_f, Some(view target_pkts[fi]),
-                mut pcm_reset_f)?
-            let n_u = opus_native.decode_view_f32(mut dec_unreset_f, Some(view target_pkts[fi]),
-                mut pcm_unreset_f)?
-            let n_f = opus_native.decode_view_f32(mut dec_fresh_f, Some(view target_pkts[fi]),
-                mut pcm_fresh_f)?
+            let n_r = opus_native.decode_view_f32(
+                mut dec_reset_f,
+                Some(view target_pkts[fi]),
+                mut pcm_reset_f,
+            )?
+            let n_u = opus_native.decode_view_f32(
+                mut dec_unreset_f,
+                Some(view target_pkts[fi]),
+                mut pcm_unreset_f,
+            )?
+            let n_f = opus_native.decode_view_f32(
+                mut dec_fresh_f,
+                Some(view target_pkts[fi]),
+                mut pcm_fresh_f,
+            )?
             if n_r != frame_samples || n_u != frame_samples || n_f != frame_samples {
                 fail("f32 decoder_reset frame sample count mismatch")
             }
@@ -944,15 +1047,17 @@ fn law_decoder_reset_zero_alloc_and_bit_identical(f: Foreign[opus_native.Opus]) 
             fail("unreset primed f32 decoder matched fresh decoder; negative control ineffective")
         }
     }
-    let released_refused = match isolate(fn() -> i32 {
-        let mut err = b"\x00\x00\x00\x00"
-        let Some(p) = native.decoder_create(f, 1, mut err) else {
-            fail("decoder_create failed")
-        }
-        let stale = p
-        native.decoder_destroy(f, p)
-        native.decoder_reset(f, stale)
-    }) {
+    let released_refused = match isolate(
+        fn() -> i32 {
+            let mut err = b"\x00\x00\x00\x00"
+            let Some(p) = native.decoder_create(f, 1, mut err) else {
+                fail("decoder_create failed")
+            }
+            let stale = p
+            native.decoder_destroy(f, p)
+            native.decoder_reset(f, stale)
+        },
+    ) {
         Ok(Error(causes)) => {
             let mut matched = false
             for cause in causes {
@@ -975,8 +1080,9 @@ fn law_decoder_reset_zero_alloc_and_bit_identical(f: Foreign[opus_native.Opus]) 
 /// The first PCM call in a fresh test process has to fit a zero-byte funding
 /// scope with only the codec handles and caller buffers prepared.
 @test
-fn law_cold_pcm_with_preallocated_io(f: Foreign[opus_native.Opus]) -> Result[(),
-    opus_native.Error] {
+fn law_cold_pcm_with_preallocated_io(
+    f: Foreign[opus_native.Opus],
+) -> Result[(), opus_native.Error] {
     let mut enc = opus_native.encoder(f, Stereo)?
     let mut dec = opus_native.decoder(f, Stereo)?
     let input = synth_sine_i16(2880, 2)

@@ -36,8 +36,12 @@ fn voice_settings(mut enc: opus_native.Encoder) -> Result[(), opus_native.Error]
     opus_native.set_packet_loss_percent(mut enc, 20)
 }
 
-fn encode_lean(f: Foreign[opus_native.Opus], pcm: Bytes, channels: opus_native.Channels,
-    voice: bool) -> Result[Bytes, opus_native.Error] {
+fn encode_lean(
+    f: Foreign[opus_native.Opus],
+    pcm: Bytes,
+    channels: opus_native.Channels,
+    voice: bool,
+) -> Result[Bytes, opus_native.Error] {
     let mut enc = opus_native.encoder(f, channels)?
     let frame = 960 * opus_native.encoder_channels(enc) * 4
     if voice {
@@ -83,8 +87,14 @@ fn encode_dnn(f: Foreign[opus_dnn.Opus], pcm: Bytes) -> Result[Bytes, opus_dnn.E
 // Decodes with a fixed loss pattern: frame k is concealed (PLC) when
 // k % plc == plc_at, and recovered with FEC from packet k + 1 when
 // k % fec == fec_at; `plc` or `fec` of 0 disables that loss.
-fn decode_lean(f: Foreign[opus_native.Opus], stream: Bytes, channels: opus_native.Channels,
-    complexity: i32, plc: u64, fec: u64) -> Result[Bytes, opus_native.Error] {
+fn decode_lean(
+    f: Foreign[opus_native.Opus],
+    stream: Bytes,
+    channels: opus_native.Channels,
+    complexity: i32,
+    plc: u64,
+    fec: u64,
+) -> Result[Bytes, opus_native.Error] {
     let mut dec = opus_native.decoder(f, channels)?
     opus_native.set_decoder_complexity(mut dec, complexity)?
     let stride = opus_native.decoder_channels(dec) * 4
@@ -156,8 +166,11 @@ fn decode_dnn(g: Foreign[opus_dnn.Opus], stream: Bytes) -> Result[Bytes, opus_dn
     Ok(take out)
 }
 
-pub fn main(f: Foreign[opus_native.Opus], g: Foreign[opus_dnn.Opus], d: Dir) -> Result[(),
-    String] waits {
+pub fn main(
+    f: Foreign[opus_native.Opus],
+    g: Foreign[opus_dnn.Opus],
+    d: Dir,
+) -> Result[(), String] waits {
     let voice = read(d, "voice.f32")?
     let music = read(d, "music.f32")?
     let voice_pkt = match encode_lean(f, voice, Mono, true) {

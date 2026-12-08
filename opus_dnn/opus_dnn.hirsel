@@ -86,13 +86,13 @@ pub type DredSpan {
 /// Maps a negative libopus status code to a typed Error.
 pub fn error_from_code(code: i32) -> Error {
     match code {
-        - 1 => BadArg,
-        - 2 => BufferTooSmall,
-        - 3 => InternalError,
-        - 4 => InvalidPacket,
-        - 5 => Unimplemented,
-        - 6 => InvalidState,
-        - 7 => AllocFail,
+        -1 => BadArg,
+        -2 => BufferTooSmall,
+        -3 => InternalError,
+        -4 => InvalidPacket,
+        -5 => Unimplemented,
+        -6 => InvalidState,
+        -7 => AllocFail,
         other => Unknown(other),
     }
 }
@@ -114,8 +114,12 @@ pub fn error_code(err: Error) -> i32 {
 /// Returns true iff `samples` per channel at 48 kHz is one of the valid
 /// Opus single-frame durations: 2.5, 5, 10, 20, 40, or 60 ms.
 pub fn is_valid_frame_samples(samples: u64) -> bool {
-    samples == 120 || samples == 240 || samples == 480 || samples == 960 || samples == 1920 ||
-        samples == 2880
+    samples == 120
+        || samples == 240
+        || samples == 480
+        || samples == 960
+        || samples == 1920
+        || samples == 2880
 }
 
 fn channel_count(channels: Channels) -> u64 {
@@ -137,8 +141,11 @@ fn check_single_frame_bytes(byte_len: u64, channels: u64, sample_bytes: u64) -> 
     Ok(samples)
 }
 
-fn check_decode_buffer_bytes(byte_len: u64, channels: u64, sample_bytes: u64) -> Result[u64,
-    Error] {
+fn check_decode_buffer_bytes(
+    byte_len: u64,
+    channels: u64,
+    sample_bytes: u64,
+) -> Result[u64, Error] {
     let stride = channels * sample_bytes
     if byte_len == 0 || byte_len % stride != 0 {
         return Error(BadArg)
@@ -240,8 +247,14 @@ pub fn encode(mut enc: Encoder, pcm: Bytes, mut out: Bytes) -> Result[u64, Error
     if list.len(out) == 0 {
         return Error(BufferTooSmall)
     }
-    count(native.encode_i16(enc.f, enc.p, int.narrow(enc.channels), int.narrow(samples), pcm,
-        mut out))
+    count(native.encode_i16(
+        enc.f,
+        enc.p,
+        int.narrow(enc.channels),
+        int.narrow(samples),
+        pcm,
+        mut out,
+    ))
 }
 
 /// Encodes one frame of interleaved little-endian 32-bit float PCM at 48 kHz.
@@ -252,8 +265,14 @@ pub fn encode_f32(mut enc: Encoder, pcm: Bytes, mut out: Bytes) -> Result[u64, E
     if list.len(out) == 0 {
         return Error(BufferTooSmall)
     }
-    count(native.encode_f32(enc.f, enc.p, int.narrow(enc.channels), int.narrow(samples), pcm,
-        mut out))
+    count(native.encode_f32(
+        enc.f,
+        enc.p,
+        int.narrow(enc.channels),
+        int.narrow(samples),
+        pcm,
+        mut out,
+    ))
 }
 
 /// Decodes one Opus packet into interleaved little-endian signed 16-bit PCM.
@@ -269,21 +288,36 @@ pub fn decode(mut dec: Decoder, packet: Option[Bytes], mut pcm: Bytes) -> Result
 }
 
 /// Zero-copy view variant of `decode` accepting an `Option[View[Bytes]]`.
-pub fn decode_view(mut dec: Decoder, packet: Option[View[Bytes]], mut pcm: Bytes) -> Result[u64,
-    Error] {
+pub fn decode_view(
+    mut dec: Decoder,
+    packet: Option[View[Bytes]],
+    mut pcm: Bytes,
+) -> Result[u64, Error] {
     match packet {
         None => {
             let samples = check_single_frame_bytes(list.len(pcm), dec.channels, 2)?
-            count(native.decode_plc_i16(dec.f, dec.p, int.narrow(dec.channels), int.narrow(samples),
-                mut pcm))
+            count(native.decode_plc_i16(
+                dec.f,
+                dec.p,
+                int.narrow(dec.channels),
+                int.narrow(samples),
+                mut pcm,
+            ))
         },
         Some(pkt) => {
             let max_samples = check_decode_buffer_bytes(list.len(pcm), dec.channels, 2)?
             if list.len(pkt) == 0 {
                 return Error(InvalidPacket)
             }
-            count(native.decode_i16(dec.f, dec.p, int.narrow(dec.channels), int.narrow(max_samples),
-                pkt, 0, mut pcm))
+            count(native.decode_i16(
+                dec.f,
+                dec.p,
+                int.narrow(dec.channels),
+                int.narrow(max_samples),
+                pkt,
+                0,
+                mut pcm,
+            ))
         },
     }
 }
@@ -295,8 +329,15 @@ pub fn decode_fec(mut dec: Decoder, next_packet: Bytes, mut pcm: Bytes) -> Resul
     if list.len(next_packet) == 0 {
         return Error(InvalidPacket)
     }
-    count(native.decode_i16(dec.f, dec.p, int.narrow(dec.channels), int.narrow(samples),
-        next_packet, 1, mut pcm))
+    count(native.decode_i16(
+        dec.f,
+        dec.p,
+        int.narrow(dec.channels),
+        int.narrow(samples),
+        next_packet,
+        1,
+        mut pcm,
+    ))
 }
 
 /// Decodes one Opus packet (or PLC when `None`) into interleaved little-endian
@@ -310,21 +351,36 @@ pub fn decode_f32(mut dec: Decoder, packet: Option[Bytes], mut pcm: Bytes) -> Re
 }
 
 /// Zero-copy view variant of `decode_f32` accepting an `Option[View[Bytes]]`.
-pub fn decode_view_f32(mut dec: Decoder, packet: Option[View[Bytes]], mut pcm: Bytes) -> Result[u64,
-    Error] {
+pub fn decode_view_f32(
+    mut dec: Decoder,
+    packet: Option[View[Bytes]],
+    mut pcm: Bytes,
+) -> Result[u64, Error] {
     match packet {
         None => {
             let samples = check_single_frame_bytes(list.len(pcm), dec.channels, 4)?
-            count(native.decode_plc_f32(dec.f, dec.p, int.narrow(dec.channels), int.narrow(samples),
-                mut pcm))
+            count(native.decode_plc_f32(
+                dec.f,
+                dec.p,
+                int.narrow(dec.channels),
+                int.narrow(samples),
+                mut pcm,
+            ))
         },
         Some(pkt) => {
             let max_samples = check_decode_buffer_bytes(list.len(pcm), dec.channels, 4)?
             if list.len(pkt) == 0 {
                 return Error(InvalidPacket)
             }
-            count(native.decode_f32(dec.f, dec.p, int.narrow(dec.channels), int.narrow(max_samples),
-                pkt, 0, mut pcm))
+            count(native.decode_f32(
+                dec.f,
+                dec.p,
+                int.narrow(dec.channels),
+                int.narrow(max_samples),
+                pkt,
+                0,
+                mut pcm,
+            ))
         },
     }
 }
@@ -336,8 +392,15 @@ pub fn decode_fec_f32(mut dec: Decoder, next_packet: Bytes, mut pcm: Bytes) -> R
     if list.len(next_packet) == 0 {
         return Error(InvalidPacket)
     }
-    count(native.decode_f32(dec.f, dec.p, int.narrow(dec.channels), int.narrow(samples),
-        next_packet, 1, mut pcm))
+    count(native.decode_f32(
+        dec.f,
+        dec.p,
+        int.narrow(dec.channels),
+        int.narrow(samples),
+        next_packet,
+        1,
+        mut pcm,
+    ))
 }
 
 /// Sets the encoder target bitrate in bits per second (500..=512000, or
@@ -353,20 +416,28 @@ pub fn set_complexity(mut enc: Encoder, complexity: i32) -> Result[(), Error] {
 
 /// Enables or disables in-band forward error correction (FEC).
 pub fn set_fec(mut enc: Encoder, enabled: bool) -> Result[(), Error] {
-    status(native.set_fec(enc.f, enc.p, if enabled {
-        1
-    } else {
-        0
-    }))
+    status(native.set_fec(
+        enc.f,
+        enc.p,
+        if enabled {
+            1
+        } else {
+            0
+        },
+    ))
 }
 
 /// Enables or disables discontinuous transmission (DTX).
 pub fn set_dtx(mut enc: Encoder, enabled: bool) -> Result[(), Error] {
-    status(native.set_dtx(enc.f, enc.p, if enabled {
-        1
-    } else {
-        0
-    }))
+    status(native.set_dtx(
+        enc.f,
+        enc.p,
+        if enabled {
+            1
+        } else {
+            0
+        },
+    ))
 }
 
 /// Sets the encoder's expected packet loss percentage (0..=100).
@@ -431,8 +502,12 @@ pub fn dred(f: Foreign[Opus]) -> Result[Dred, Error] {
 
 /// Parses the DRED extension of `packet` into `state`, decoding at most
 /// `max_samples` (at 48 kHz, 1..=1.04 s worth) of redundancy before the packet.
-pub fn dred_parse(dd: DredDecoder, mut state: Dred, packet: View[Bytes], max_samples: u64) ->
-    Result[DredSpan, Error] {
+pub fn dred_parse(
+    dd: DredDecoder,
+    mut state: Dred,
+    packet: View[Bytes],
+    max_samples: u64,
+) -> Result[DredSpan, Error] {
     if list.len(packet) == 0 {
         return Error(InvalidPacket)
     }
@@ -440,8 +515,14 @@ pub fn dred_parse(dd: DredDecoder, mut state: Dred, packet: View[Bytes], max_sam
         return Error(BadArg)
     }
     let mut end = b"\x00\x00\x00\x00"
-    let available = count(
-        native.dred_parse(dd.f, dd.p, state.p, packet, int.narrow(max_samples), mut end))?
+    let available = count(native.dred_parse(
+        dd.f,
+        dd.p,
+        state.p,
+        packet,
+        int.narrow(max_samples),
+        mut end,
+    ))?
     let raw: u32 = list.word_le(end, 0)
     Ok(DredSpan(available: available, end: int.widen(raw)))
 }
@@ -450,23 +531,45 @@ pub fn dred_parse(dd: DredDecoder, mut state: Dred, packet: View[Bytes], max_sam
 /// signed 16-bit PCM. `offset` is how many samples before the parsed packet's
 /// first sample the lost frame starts; `pcm`'s length sets the frame duration,
 /// which must be 2.5, 5, 10, 20, 40, or 60 ms. Returns samples per channel.
-pub fn decode_dred(mut dec: Decoder, state: Dred, offset: u64, mut pcm: Bytes) -> Result[u64,
-    Error] {
+pub fn decode_dred(
+    mut dec: Decoder,
+    state: Dred,
+    offset: u64,
+    mut pcm: Bytes,
+) -> Result[u64, Error] {
     let samples = check_single_frame_bytes(list.len(pcm), dec.channels, 2)?
     if offset == 0 || offset > 49920 {
         return Error(BadArg)
     }
-    count(native.dred_decode_i16(dec.f, dec.p, state.p, int.narrow(dec.channels), int.narrow(
-        offset), int.narrow(samples), mut pcm))
+    count(native.dred_decode_i16(
+        dec.f,
+        dec.p,
+        state.p,
+        int.narrow(dec.channels),
+        int.narrow(offset),
+        int.narrow(samples),
+        mut pcm,
+    ))
 }
 
 /// `decode_dred` into interleaved little-endian 32-bit float PCM.
-pub fn decode_dred_f32(mut dec: Decoder, state: Dred, offset: u64, mut pcm: Bytes) -> Result[u64,
-    Error] {
+pub fn decode_dred_f32(
+    mut dec: Decoder,
+    state: Dred,
+    offset: u64,
+    mut pcm: Bytes,
+) -> Result[u64, Error] {
     let samples = check_single_frame_bytes(list.len(pcm), dec.channels, 4)?
     if offset == 0 || offset > 49920 {
         return Error(BadArg)
     }
-    count(native.dred_decode_f32(dec.f, dec.p, state.p, int.narrow(dec.channels), int.narrow(
-        offset), int.narrow(samples), mut pcm))
+    count(native.dred_decode_f32(
+        dec.f,
+        dec.p,
+        state.p,
+        int.narrow(dec.channels),
+        int.narrow(offset),
+        int.narrow(samples),
+        mut pcm,
+    ))
 }

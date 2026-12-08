@@ -4,8 +4,8 @@ fn chord_i16(frames: u64) -> Bytes {
     for i in 0u64 .. frames * 960 {
         let t: f64 = float.from_int(i)
         let w = TWO_PI * t / 48000.0
-        let v = (std.float.sin(440.0 * w) + std.float.sin(660.0 * w) + std.float.sin(880.0 * w)) *
-            6000.0
+        let v = (std.float.sin(440.0 * w) + std.float.sin(660.0 * w) + std.float.sin(880.0 * w))
+            * 6000.0
         push_i16_le(mut out, result.unwrap(float.to_int(float.round(v))))
     }
     out
@@ -21,8 +21,8 @@ fn chord_db_error(want: List[f64], got: List[f64], frames: u64) -> (f64, f64) {
         let w = list.slice(want, k * 960, k * 960 + 960)
         let g = list.slice(got, k * 960, k * 960 + 960)
         for hz in [440.0f64, 660.0f64, 880.0f64] {
-            let db = 10.0 * (std.float.ln((tone_power(g, hz) + 1.0) / (tone_power(w, hz) + 1.0)) /
-                LN_10)
+            let db = 10.0
+                * (std.float.ln((tone_power(g, hz) + 1.0) / (tone_power(w, hz) + 1.0)) / LN_10)
             let d = if float.lt(db, 0.0) {
                 0.0 - db
             } else {
@@ -80,8 +80,10 @@ fn law_dred_recovery(f: Foreign[opus_dnn.Opus]) -> Result[(), opus_dnn.Error] {
     Ok(())
 }
 
-fn recover_dred_burst(f: Foreign[opus_dnn.Opus], input: Bytes) -> Result[(List[f64], List[f64],
-    List[f64], u64), opus_dnn.Error] {
+fn recover_dred_burst(
+    f: Foreign[opus_dnn.Opus],
+    input: Bytes,
+) -> Result[(List[f64], List[f64], List[f64], u64), opus_dnn.Error] {
     let mut enc = opus_dnn.encoder(f, Mono)?
     opus_dnn.set_bitrate(mut enc, 32000)?
     opus_dnn.set_packet_loss_percent(mut enc, 20)?
@@ -92,8 +94,11 @@ fn recover_dred_burst(f: Foreign[opus_dnn.Opus], input: Bytes) -> Result[(List[f
     let mut pkt_buf = zero_bytes(1500)
     for fi in 0u64 .. 20 {
         let start = fi * frame_bytes
-        let n = opus_dnn.encode(mut enc, list.slice(input, start, start + frame_bytes),
-            mut pkt_buf)?
+        let n = opus_dnn.encode(
+            mut enc,
+            list.slice(input, start, start + frame_bytes),
+            mut pkt_buf,
+        )?
         let mut p: Bytes = list.with_capacity(n)
         list.append(mut p, list.slice(pkt_buf, 0, n))
         list.push(mut pkts, take p)
@@ -119,8 +124,8 @@ fn recover_dred_burst(f: Foreign[opus_dnn.Opus], input: Bytes) -> Result[(List[f
     let mut plc: List[f64] = list.with_capacity(5 * 960)
     for fi in 10u64 .. 15 {
         let offset = (15 - fi) * 960
-        if opus_dnn.decode_dred(mut dec_i16, state, offset, mut pcm16)? != 960 ||
-            opus_dnn.decode_dred_f32(mut dec_f32, state, offset, mut pcm32)? != 960 {
+        if opus_dnn.decode_dred(mut dec_i16, state, offset, mut pcm16)? != 960
+            || opus_dnn.decode_dred_f32(mut dec_f32, state, offset, mut pcm32)? != 960 {
             fail("DRED decode did not return a full 960-sample frame")
         }
         list.append(mut got16, bytes_to_f64_i16(pcm16))
@@ -142,8 +147,9 @@ fn chirp_i16() -> Bytes {
         let ramp: f64 = float.from_int(order.max(i, 8 * 960) - 8 * 960)
         let hz = 100.0 + 50.0 * ramp / 960.0
         phase += TWO_PI * hz / 48000.0
-        let v = 8000.0 * std.float.sin(phase) + 6000.0 * std.float.sin(2.0 * phase) + 4000.0 *
-            std.float.sin(3.0 * phase)
+        let v = 8000.0 * std.float.sin(phase)
+            + 6000.0 * std.float.sin(2.0 * phase)
+            + 4000.0 * std.float.sin(3.0 * phase)
         push_i16_le(mut out, result.unwrap(float.to_int(float.round(v))))
     }
     take out
@@ -206,8 +212,8 @@ fn law_dred_packet_alignment(f: Foreign[opus_dnn.Opus]) -> Result[(), opus_dnn.E
             let spectrum = packet_spectrum(list.slice(got, start + 120, start + 960))
             let own = spectral_correlation(spectrum, reference[packet + 1])
             for candidate in 0u64 .. 7 {
-                if candidate != packet + 1 && !float.gt(own,
-                    spectral_correlation(spectrum, reference[candidate])) {
+                if candidate != packet + 1
+                    && !float.gt(own, spectral_correlation(spectrum, reference[candidate])) {
                     fail("DRED packet correlation peaks at a nonzero lag")
                 }
             }
@@ -222,8 +228,9 @@ fn law_dred_packet_alignment(f: Foreign[opus_dnn.Opus]) -> Result[(), opus_dnn.E
 /// Catches: OPUS_SET_COMPLEXITY not forwarded to the decoder, an archive built without
 /// ENABLE_OSCE (enhancement silently off), or both levels selecting the same model.
 @test
-fn law_decoder_complexity_runs_lace_and_nolace(f: Foreign[opus_dnn.Opus]) -> Result[(),
-    opus_dnn.Error] {
+fn law_decoder_complexity_runs_lace_and_nolace(
+    f: Foreign[opus_dnn.Opus],
+) -> Result[(), opus_dnn.Error] {
     let mut enc = opus_dnn.encoder(f, Mono)?
     opus_dnn.set_bitrate(mut enc, 16000)?
     let input = chord_i16(10)
@@ -242,11 +249,15 @@ fn law_decoder_complexity_runs_lace_and_nolace(f: Foreign[opus_dnn.Opus]) -> Res
     let mut models_differ = false
     for fi in 0u64 .. 10 {
         let start = fi * frame_bytes
-        let n = opus_dnn.encode(mut enc, list.slice(input, start, start + frame_bytes),
-            mut pkt_buf)?
+        let n = opus_dnn.encode(
+            mut enc,
+            list.slice(input, start, start + frame_bytes),
+            mut pkt_buf,
+        )?
         let pkt = list.slice(pkt_buf, 0, n)
-        if opus_dnn.decode_view(mut d0, Some(pkt), mut p0)? != 960 || opus_dnn.decode_view(mut d6,
-            Some(pkt), mut p6)? != 960 || opus_dnn.decode_view(mut d7, Some(pkt), mut p7)? != 960 {
+        if opus_dnn.decode_view(mut d0, Some(pkt), mut p0)? != 960
+            || opus_dnn.decode_view(mut d6, Some(pkt), mut p6)? != 960
+            || opus_dnn.decode_view(mut d7, Some(pkt), mut p7)? != 960 {
             fail("decode at some complexity did not return a full frame")
         }
         lace_differs = lace_differs || p6 != p0
@@ -274,8 +285,11 @@ fn law_decoder_reset_lace_bit_identical(f: Foreign[opus_dnn.Opus]) -> Result[(),
     let mut pkts: List[Bytes] = list.with_capacity(10)
     for fi in 0u64 .. 10 {
         let start = fi * frame_bytes
-        let n = opus_dnn.encode(mut enc, list.slice(input, start, start + frame_bytes),
-            mut pkt_buf)?
+        let n = opus_dnn.encode(
+            mut enc,
+            list.slice(input, start, start + frame_bytes),
+            mut pkt_buf,
+        )?
         let mut p: Bytes = list.with_capacity(n)
         list.append(mut p, list.slice(pkt_buf, 0, n))
         list.push(mut pkts, take p)
@@ -295,9 +309,11 @@ fn law_decoder_reset_lace_bit_identical(f: Foreign[opus_dnn.Opus]) -> Result[(),
         let _ = opus_dnn.decode_view(mut d_reset, Some(view pkts[fi]), mut p_reset)?
         let _ = opus_dnn.decode_view(mut d_unreset, Some(view pkts[fi]), mut p_unreset)?
     }
-    match (bound bytes 0 {
-        opus_dnn.decoder_reset(mut d_reset)
-    }) {
+    match (
+        bound bytes 0 {
+            opus_dnn.decoder_reset(mut d_reset)
+        }
+    ) {
         Ok(Ok(())) => {},
         Ok(Error(e)) => return Error(e),
         Error(_) => fail("LACE decoder_reset allocated under bound bytes 0"),
