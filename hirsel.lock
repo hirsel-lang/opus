@@ -3,14 +3,14 @@ pkg_v1.Lock(
     packages: [
         ("hirsel.ai/opus_dnn@1", LockRow(
             kind: Member(
-                version: "1.0.0",
+                version: "1.0.1",
                 dir: "opus_dnn",
             ),
             edges: ["std@1"],
         )),
         ("hirsel.ai/opus_native@1", LockRow(
             kind: Member(
-                version: "1.2.1",
+                version: "1.2.2",
                 dir: ".",
             ),
             edges: ["std@1"],

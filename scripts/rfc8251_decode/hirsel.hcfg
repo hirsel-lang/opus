@@ -1,15 +1,18 @@
 pkg_v1.Package(
     name: "local/rfc8251_decode",
     version: "1.0.0",
-    min_hirsel: "0.4.4",
+    min_hirsel: "0.5.0",
     charge: ChargeV1,
     sources: [("main.hirsel", "main")],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ("opus_native", Path(package: "hirsel.ai/opus_native", major: 1, path: "..",
-            authority: [])),
+        (
+            "opus_native",
+            Path(package: "hirsel.ai/opus_native", major: 1, path: "..", authority: []),
+        ),
     ],
     build: Some(Build(root_limit: Some(134217728))),
     program: Some(Program(
-        grants: Some([Foreign("hirsel.ai/opus_native@1/opus_native/Opus"), Dir("."), Stdout]))),
+        grants: Some([Foreign("hirsel.ai/opus_native@1/opus_native/Opus"), Dir("."), Stdout]),
+    )),
 )

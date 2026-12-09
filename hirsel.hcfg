@@ -2,19 +2,14 @@ pkg_v1.Workspace(
     members: ["opus_dnn"],
     root_package: Some(Package(
         name: "hirsel.ai/opus_native",
-        version: "1.2.1",
-        min_hirsel: "0.4.4",
+        version: "1.2.2",
+        min_hirsel: "0.5.0",
         description: Some(
             "Contained libopus 1.5.2 VoIP encoder and decoder (48 kHz mono/stereo, FEC, PLC and DTX).",
         ),
         charge: ChargeV1,
-        sources: [
-            ("opus_native.hirsel", "opus_native"),
-            ("native.hirsel", "native"),
-        ],
-        dependencies: [
-            ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ],
+        sources: [("opus_native.hirsel", "opus_native"), ("native.hirsel", "native")],
+        dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
         tests: Some(Tests(
             sources: [
                 ("tests.hirsel", "tests"),
@@ -26,11 +21,14 @@ pkg_v1.Workspace(
             runs: [],
         )),
         foreign: Some([
-            ("native", Contained(
-                symbols: "hopus_",
-                file: "native/opus.wasm",
-                sha256: "05229362b2f8a236ff4264311fa00346c8e83aa44c60ed45078107c90ac4718c",
-            )),
+            (
+                "native",
+                Contained(
+                    symbols: "hopus_",
+                    file: "native/opus.wasm",
+                    sha256: "05229362b2f8a236ff4264311fa00346c8e83aa44c60ed45078107c90ac4718c",
+                ),
+            ),
         ]),
     )),
 )

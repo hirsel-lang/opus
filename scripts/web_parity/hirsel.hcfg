@@ -1,20 +1,26 @@
 pkg_v1.Package(
     name: "local/opus_web_parity",
     version: "1.0.0",
-    min_hirsel: "0.4.4",
+    min_hirsel: "0.5.0",
     charge: ChargeV1,
     sources: [("main.hirsel", "main")],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ("opus_native", Path(package: "hirsel.ai/opus_native", major: 1, path: "..",
-            authority: [])),
-        ("opus_dnn", Path(package: "hirsel.ai/opus_dnn", major: 1, path: "../opus_dnn",
-            authority: [])),
+        (
+            "opus_native",
+            Path(package: "hirsel.ai/opus_native", major: 1, path: "..", authority: []),
+        ),
+        (
+            "opus_dnn",
+            Path(package: "hirsel.ai/opus_dnn", major: 1, path: "../opus_dnn", authority: []),
+        ),
     ],
     build: Some(Build(root_limit: Some(268435456))),
-    program: Some(Program(grants: Some([
-        Foreign("hirsel.ai/opus_native@1/opus_native/Opus"),
-        Foreign("hirsel.ai/opus_dnn@1/opus_dnn/Opus"),
-        Dir("."),
-    ]))),
+    program: Some(Program(
+        grants: Some([
+            Foreign("hirsel.ai/opus_native@1/opus_native/Opus"),
+            Foreign("hirsel.ai/opus_dnn@1/opus_dnn/Opus"),
+            Dir("."),
+        ]),
+    )),
 )
