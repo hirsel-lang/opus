@@ -44,10 +44,10 @@ ws="$work/ws"
 rm -rf "$ws"
 mkdir -p "$ws/runner"
 cp "$repo/opus_native.hirsel" "$repo/native.hirsel" \
-    "$repo/tests.hirsel" "$repo/tests_vectors.hirsel" \
+    "$repo/tests.hirsel" \
     "$repo/tests_standard.hirsel" "$ws/"
 cp -R "$repo/native" "$ws/native"
-cp -R "$repo/opus_dnn" "$ws/opus_dnn"
+cp -R "$repo/opus_dnn" "$repo/opus_vectors" "$ws/"
 cp "$repo/scripts/rfc8251_decode/hirsel.hcfg" "$repo/scripts/rfc8251_decode/main.hirsel" "$ws/runner/"
 sed 's/"opus_dnn"/"opus_dnn", "runner"/' "$repo/hirsel.hcfg" > "$ws/hirsel.hcfg"
 

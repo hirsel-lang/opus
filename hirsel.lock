@@ -15,6 +15,13 @@ pkg_v1.Lock(
             ),
             edges: ["std@1"],
         )),
+        ("hirsel.ai/opus_vectors@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "opus_vectors",
+            ),
+            edges: [],
+        )),
         ("std@1", LockRow(
             kind: Toolchain,
             edges: [],

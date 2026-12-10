@@ -865,9 +865,21 @@ fn check_rfc8251_pair(
 /// approximation, or bit-packing regression in the vendored libopus archive.
 @test
 fn law_rfc8251_vectors(f: Foreign[opus_dnn.Opus]) -> Result[(), opus_dnn.Error] {
-    check_rfc8251_pair(f, rfc8251_v01_bit(), rfc8251_v01_dec())?
-    check_rfc8251_pair(f, rfc8251_v07_bit(), rfc8251_v07_dec())?
-    check_rfc8251_pair(f, rfc8251_v12_bit(), rfc8251_v12_dec())?
+    check_rfc8251_pair(
+        f,
+        opus_vectors.vectors.rfc8251_v01_bit(),
+        opus_vectors.vectors.rfc8251_v01_dec(),
+    )?
+    check_rfc8251_pair(
+        f,
+        opus_vectors.vectors.rfc8251_v07_bit(),
+        opus_vectors.vectors.rfc8251_v07_dec(),
+    )?
+    check_rfc8251_pair(
+        f,
+        opus_vectors.vectors.rfc8251_v12_bit(),
+        opus_vectors.vectors.rfc8251_v12_dec(),
+    )?
     Ok(())
 }
 

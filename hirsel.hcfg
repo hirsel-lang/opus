@@ -1,5 +1,5 @@
 pkg_v1.Workspace(
-    members: ["opus_dnn"],
+    members: ["opus_dnn", "opus_vectors"],
     root_package: Some(Package(
         name: "hirsel.ai/opus_native",
         version: "1.2.2",
@@ -13,9 +13,11 @@ pkg_v1.Workspace(
         tests: Some(Tests(
             sources: [
                 ("tests.hirsel", "tests"),
-                ("tests_vectors.hirsel", "tests"),
                 ("tests_standard.hirsel", "tests"),
             ],
+            dependencies: Some([
+                ("opus_vectors", Path(package: "hirsel.ai/opus_vectors", major: 1, path: "opus_vectors", authority: [])),
+            ]),
             root_limit: Some(134217728),
             grants: [Foreign("hirsel.ai/opus_native@1/opus_native/Opus")],
             runs: [],
