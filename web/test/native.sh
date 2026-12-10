@@ -9,7 +9,7 @@ ws="$dir/ws"
 rm -rf "$ws"
 mkdir -p "$ws/runner"
 cp "$repo"/*.hirsel "$ws/"
-cp -R "$repo/native" "$repo/opus_dnn" "$ws/"
+cp -R "$repo/native" "$repo/opus_dnn" "$repo/opus_vectors" "$ws/"
 cp "$repo/scripts/web_parity/hirsel.hcfg" "$repo/scripts/web_parity/main.hirsel" "$ws/runner/"
 sed 's/"opus_dnn"/"opus_dnn", "runner"/' "$repo/hirsel.hcfg" > "$ws/hirsel.hcfg"
 "$compiler" lock "$ws" >/dev/null
