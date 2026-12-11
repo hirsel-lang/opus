@@ -1,3 +1,5 @@
+//! Low-level foreign function bindings to contained libopus 1.5.2.
+
 pub fn encoder_create(
     f: Foreign[opus_native.Opus],
     channels: i32,

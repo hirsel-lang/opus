@@ -1,3 +1,5 @@
+//! Low-level foreign function bindings to contained libopus 1.5.2 with DNN extensions.
+
 pub fn encoder_create(
     f: Foreign[opus_dnn.Opus],
     channels: i32,

@@ -1,3 +1,5 @@
+//! Contained libopus 1.5.2 VoIP encoder and decoder (48 kHz mono/stereo, FEC, PLC, DTX).
+
 /// Contained libopus 1.5.2 VoIP encoder and decoder at 48 kHz (mono or stereo).
 pub opaque type Opus {}
 

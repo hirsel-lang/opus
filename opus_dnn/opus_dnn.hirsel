@@ -1,3 +1,5 @@
+//! Contained libopus 1.5.2 VoIP codec with DRED, deep PLC, and OSCE neural weights.
+
 /// Contained libopus 1.5.2 VoIP encoder and decoder with DRED, deep PLC and OSCE at 48 kHz (mono or stereo).
 pub opaque type Opus {}
 

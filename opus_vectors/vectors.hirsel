@@ -1,3 +1,5 @@
+//! Official RFC 8251 Opus test vector prefixes shared across conformance laws.
+
 // Official RFC 8251 test vector prefixes (SHA-256 of opus_testvectors-rfc8251.tar.gz:
 // 6b26a22f9ba87b2b836906a9bb7afec5f8e54d49553b1200382520ee6fedfa55).
 // Generated from testvector01 (SILK/Hybrid/CELT), testvector07 (CELT/Hybrid),

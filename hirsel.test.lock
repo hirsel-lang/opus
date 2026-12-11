@@ -3,21 +3,21 @@ pkg_v1.Lock(
     packages: [
         ("hirsel.ai/opus_dnn@1", LockRow(
             kind: Member(
-                version: "1.0.1",
+                version: "1.0.2",
                 dir: "opus_dnn",
             ),
             edges: ["hirsel.ai/opus_vectors@1", "std@1"],
         )),
         ("hirsel.ai/opus_native@1", LockRow(
             kind: Member(
-                version: "1.2.2",
+                version: "1.2.3",
                 dir: ".",
             ),
             edges: ["hirsel.ai/opus_vectors@1", "std@1"],
         )),
         ("hirsel.ai/opus_vectors@1", LockRow(
             kind: Member(
-                version: "1.0.0",
+                version: "1.0.1",
                 dir: "opus_vectors",
             ),
             edges: [],
