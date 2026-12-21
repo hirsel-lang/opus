@@ -34,8 +34,8 @@ hirsel check . --frozen
 hirsel check opus_dnn --frozen
 hirsel audit . --frozen
 hirsel audit opus_dnn --frozen
-hirsel test . --locked --backend cranelift,llvm
-hirsel test opus_dnn --locked --backend cranelift,llvm
+hirsel test . --all --locked
+hirsel test opus_dnn --all --locked
 scripts/test-rfc8251.sh /tmp/rfc8251-work
 ```
 
