@@ -60,7 +60,7 @@ build_variant() {
         CC="$zig cc -target wasm32-wasi" AR="$zig ar" RANLIB="$zig ranlib" CFLAGS="${flags[*]}" \
             ./configure --host=wasm32-unknown-wasi --disable-shared --disable-rtcd \
             --disable-intrinsics --disable-doc --disable-extra-programs "${features[@]}"
-        make -j "${HIRSEL_JOBS:-2}" libopus.la
+        make -j "${HIRSEL_MAX_JOBS:-2}" libopus.la
     )
 
     local exports=("--export=${prefix}loan_area")
