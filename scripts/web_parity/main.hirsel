@@ -129,7 +129,7 @@ fn decode_lean(
 fn lean_err(e: opus_native.Error) -> String {
     let mut s: String = string.with_capacity(32)
     string.push(mut s, "lean opus error ")
-    string.push_i64(mut s, int.widen(opus_native.error_code(e)))
+    string.push(mut s, "\(opus_native.error_code(e))")
     s
 }
 
