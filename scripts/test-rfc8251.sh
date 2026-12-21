@@ -51,8 +51,8 @@ cp -R "$repo/opus_dnn" "$repo/opus_vectors" "$ws/"
 cp "$repo/scripts/rfc8251_decode/hirsel.hdata" "$repo/scripts/rfc8251_decode/main.hirsel" "$ws/runner/"
 sed 's/"opus_dnn"/"opus_dnn", "runner"/' "$repo/hirsel.hdata" > "$ws/hirsel.hdata"
 
-"$compiler" lock "$ws" >/dev/null
-(cd "$stage" && "$compiler" run "$ws/runner" --frozen)
+(cd "$ws" && "$compiler" lock . >/dev/null && "$compiler" build runner --frozen -o decode)
+(cd "$stage" && "$ws/decode")
 
 min_q=100.0
 for n in 01 02 03 04 05 06 07 08 09 10 11 12; do
