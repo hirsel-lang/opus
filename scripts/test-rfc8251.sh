@@ -48,8 +48,8 @@ cp "$repo/opus_native.hirsel" "$repo/native.hirsel" \
     "$repo/tests_standard.hirsel" "$ws/"
 cp -R "$repo/native" "$ws/native"
 cp -R "$repo/opus_dnn" "$repo/opus_vectors" "$ws/"
-cp "$repo/scripts/rfc8251_decode/hirsel.hcfg" "$repo/scripts/rfc8251_decode/main.hirsel" "$ws/runner/"
-sed 's/"opus_dnn"/"opus_dnn", "runner"/' "$repo/hirsel.hcfg" > "$ws/hirsel.hcfg"
+cp "$repo/scripts/rfc8251_decode/hirsel.hdata" "$repo/scripts/rfc8251_decode/main.hirsel" "$ws/runner/"
+sed 's/"opus_dnn"/"opus_dnn", "runner"/' "$repo/hirsel.hdata" > "$ws/hirsel.hdata"
 
 "$compiler" lock "$ws" >/dev/null
 (cd "$stage" && "$compiler" run "$ws/runner" --frozen)

@@ -6,7 +6,7 @@ on:
       - 'web/**'
       - 'native/**'
       - '*.hirsel'
-      - 'hirsel.hcfg'
+      - 'hirsel.hdata'
       - 'hirsel.lock'
       - 'scripts/**'
       - '.github/workflows/browser.yml'

@@ -7,7 +7,7 @@ export const DRED_MAX_DURATION_FRAMES = 104;
 export const DECODER_COMPLEXITY_DEEP_PLC = 5;
 export const DECODER_COMPLEXITY_LACE = 6;
 export const DECODER_COMPLEXITY_NOLACE = 7;
-// The pin in hirsel.hcfg's foreign table for native/opus.wasm.
+// The pin in hirsel.hdata's foreign table for native/opus.wasm.
 export const OPUS_WASM_SHA256 = '05229362b2f8a236ff4264311fa00346c8e83aa44c60ed45078107c90ac4718c';
 
 const NAMES = { [-1]: 'BadArg', [-2]: 'BufferTooSmall', [-3]: 'InternalError', [-4]: 'InvalidPacket',

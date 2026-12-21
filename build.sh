@@ -81,19 +81,19 @@ build_variant() {
         /^[[:space:]]*sha256: "[0-9a-f]+",$/ { sub(/"[0-9a-f]+"/, "\"" pin "\""); ++pins }
         { print }
         END { if (pins != 1) exit 1 }
-    ' "$manifest" > "$vstage/hirsel.hcfg"
+    ' "$manifest" > "$vstage/hirsel.hdata"
     cp "$vstage/out.wasm" "$out_wasm"
-    cp "$vstage/hirsel.hcfg" "$manifest"
+    cp "$vstage/hirsel.hdata" "$manifest"
     printf 'built %s: %s (%s bytes)\n' "$variant" "$pin" "$(wc -c < "$out_wasm")"
 }
 
 if [[ $mode == standard || $mode == all ]]; then
     build_variant standard . "hirsel.ai/opus_native@1/native" "hopus_" \
-        "native/opus.wasm" "hirsel.hcfg"
+        "native/opus.wasm" "hirsel.hdata"
 fi
 
 if [[ $mode == dnn || $mode == all ]]; then
     build_variant dnn opus_dnn "hirsel.ai/opus_dnn@1/native" "hopusdnn_" \
-        "opus_dnn/native/opus_dnn.wasm" "opus_dnn/hirsel.hcfg" \
+        "opus_dnn/native/opus_dnn.wasm" "opus_dnn/hirsel.hdata" \
         --enable-dred --enable-osce
 fi
