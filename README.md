@@ -18,9 +18,9 @@ Tests and programs declare the `Foreign[Opus]` entry binding in their manifests;
 because both modules are `Contained`, consumers bind them with `authority: []`
 and need no CLI `--grant Foreign=...`.
 
-The separate [native Hirsel package](opus/README.md) implements packet framing
-and entropy decoding. It cannot yet produce PCM. Keep using the contained
-packages for live traffic.
+The separate [native Hirsel package](opus/README.md) decodes mono and stereo
+CELT packets at 48 kHz. SILK, hybrid and loss recovery are pending. Keep
+using the contained packages for live traffic.
 
 ## Rebuild
 

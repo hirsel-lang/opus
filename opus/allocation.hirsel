@@ -1,0 +1,258 @@
+// Copyright (c) 2007-2008 CSIRO
+// Copyright (c) 2007-2009 Xiph.Org Foundation
+// Written by Jean-Marc Valin
+// Copyright (c) 2007-2010 Xiph.Org Foundation
+// Copyright (c) 2008 Gregory Maxwell
+// Written by Jean-Marc Valin and Gregory Maxwell
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+//
+// - Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//
+// - Redistributions in binary form must reproduce the above copyright
+// notice, this list of conditions and the following disclaimer in the
+// documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+// OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+// PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+// LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+// NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+// All budgets here are in eighths of a bit.
+fn boosts(mut e: entropy.Decoder, mut f: Frame) noalloc {
+    let mut budget = signed(8 * f.budget)
+    let mut logp = 6u64
+    let row = 21 * (2 * f.lm + f.channels - 1)
+    for i in 0u64 .. f.end {
+        let n = signed(f.m * width(i))
+        let size = n * signed(f.channels)
+        f.cap[i] = (CAP[row + i] + 64) * size / 4
+        f.threshold[i] = order.max(signed(8 * f.channels), 3 * n / 2)
+        let step = order.min(8 * size, order.max(48i64, size))
+        let mut p = logp
+        while signed(entropy.tell_frac(e) + 8 * p) < budget && f.boost[i] < f.cap[i] {
+            if !entropy.bit_logp(mut e, p) {
+                break
+            }
+            f.boost[i] += step
+            budget -= step
+            p = 1
+        }
+        if f.boost[i] > 0 {
+            logp = order.max(2u64, logp - 1)
+        }
+    }
+    let tilt = if signed(entropy.tell_frac(e) + 48) <= budget {
+        signed(entropy.icdf(mut e, b"\x7e\x7c\x77\x6d\x57\x29\x13\x09\x04\x02\x00", 7))
+    } else {
+        5i64
+    }
+    for i in 0u64 .. f.end {
+        let n = f.m * width(i)
+        f.trim[i] = (signed(f.channels * n * (f.end - i - 1)) * (tilt - 5 - signed(f.lm))) >> 3
+        if n == 1 {
+            f.trim[i] -= signed(f.channels * 8)
+        }
+    }
+}
+
+fn curve(f: Frame, row: u64, i: u64) -> i64 noalloc {
+    if row == 0 {
+        return 0
+    }
+    let base = if row >= 11 {
+        f.cap[i]
+    } else {
+        signed(f.channels * f.m * width(i)) * ALLOCATION[row * 21 + i] / 4
+    }
+    if base == 0 {
+        return f.boost[i]
+    }
+    order.max(0i64, base + f.trim[i]) + f.boost[i]
+}
+
+fn interpolate(mut f: Frame, row: u64, fraction: i64) -> i64 noalloc {
+    let floor = signed(8 * f.channels)
+    let mut sum = 0i64
+    let mut active = false
+    for j in 0u64 .. f.end {
+        let i = f.end - 1 - j
+        let mut n = curve(f, row, i)
+        if fraction > 0 {
+            n += fraction * order.max(0i64, curve(f, row + 1, i) - n) / 64
+        }
+        if n >= f.threshold[i] {
+            active = true
+        }
+        if !active {
+            n = if n >= floor {
+                floor
+            } else {
+                0
+            }
+        }
+        f.bits[i] = order.min(n, f.cap[i])
+        sum += f.bits[i]
+    }
+    sum
+}
+
+fn fine_bits(mut f: Frame) noalloc {
+    let floor = signed(8 * f.channels)
+    let mut balance = 0i64
+    for i in 0u64 .. f.coded {
+        let n = width(i) * f.m
+        let total = f.bits[i] + balance
+        let mut bits = order.min(
+            total,
+            if n == 1 {
+                floor
+            } else {
+                f.cap[i]
+            },
+        )
+        let mut excess = total - bits
+        let mut fine = 0i64
+        let mut priority = true
+        if n > 1 {
+            let den = signed(
+                f.channels * n + flag(f.channels == 2 && n > 2 && !f.dual && i < f.intensity),
+            )
+            let log = den * (LOG_N[i] + signed(8 * f.lm))
+            let mut offset = log / 2 - den * 21
+            if n == 2 {
+                offset += 2 * den
+            }
+            if bits + offset < 16 * den {
+                offset += log / 4
+            } else if bits + offset < 24 * den {
+                offset += log / 8
+            }
+            fine = order.min(
+                order.min(8i64, bits / floor),
+                order.max(0i64, bits + offset + 4 * den) / (8 * den),
+            )
+            priority = fine * 8 * den >= bits + offset
+            bits -= fine * floor
+        }
+        if excess > 0 {
+            let extra = order.min(excess / floor, 8 - fine)
+            fine += extra
+            priority = extra * floor >= excess - balance
+            excess -= extra * floor
+        }
+        f.fine[i] = index(fine)
+        f.priority[i] = priority
+        f.bits[i] = bits
+        balance = excess
+    }
+    f.balance = balance
+    for i in f.coded .. f.end {
+        f.fine[i] = index(f.bits[i] / floor)
+        f.priority[i] = f.fine[i] == 0
+        f.bits[i] = 0
+    }
+}
+
+fn allocate(mut e: entropy.Decoder, mut f: Frame) noalloc {
+    boosts(mut e, mut f)
+    let mut total = signed(int.saturating_sub(f.budget * 8, entropy.tell_frac(e) + 1))
+    if f.transient && f.lm >= 2 && total >= signed(8 * (f.lm + 2)) {
+        f.reserve = 8
+        total -= 8
+    }
+    let skip = if total >= 8 {
+        8i64
+    } else {
+        0i64
+    }
+    total -= skip
+    let mut intensity = 0i64
+    let mut dual = 0i64
+    if f.channels == 2 && LOG_FRAC[f.end] <= total {
+        intensity = LOG_FRAC[f.end]
+        total -= intensity
+        if total >= 8 {
+            dual = 8
+            total -= 8
+        }
+    }
+    let mut low = 0u64
+    let mut high = 11u64
+    while low + 1 < high {
+        let mid = (low + high) / 2
+        if interpolate(mut f, mid, 0) > total {
+            high = mid
+        } else {
+            low = mid
+        }
+    }
+    let mut frac = 0i64
+    let mut step = 32i64
+    while step > 0 {
+        if interpolate(mut f, low, frac + step) <= total {
+            frac += step
+        }
+        step /= 2
+    }
+    let mut used = interpolate(mut f, low, frac)
+    let floor = signed(8 * f.channels)
+    f.coded = f.end
+    loop {
+        let j = f.coded - 1
+        if j == 0 || f.boost[j] > 0 {
+            total += skip
+            break
+        }
+        let left = total - used
+        let span = signed(EDGE[f.coded])
+        let rem = order.max(0i64, left % span - signed(EDGE[j]))
+        let mut band = f.bits[j] + left / span * signed(width(j)) + rem
+        if band >= order.max(f.threshold[j], floor + 8) {
+            if entropy.bit_logp(mut e, 1) {
+                break
+            }
+            used += 8
+            band -= 8
+        }
+        used -= f.bits[j] + intensity
+        if intensity > 0 {
+            intensity = LOG_FRAC[j]
+        }
+        f.bits[j] = if band >= floor {
+            floor
+        } else {
+            0
+        }
+        used += intensity + f.bits[j]
+        f.coded -= 1
+    }
+    if intensity > 0 {
+        f.intensity = entropy.uniform(mut e, f.coded + 1)
+    }
+    if f.intensity == 0 {
+        total += dual
+    } else if dual > 0 {
+        f.dual = entropy.bit_logp(mut e, 1)
+    }
+    let span = signed(EDGE[f.coded])
+    let per = (total - used) / span
+    let mut rem = (total - used) % span
+    for j in 0u64 .. f.coded {
+        let w = signed(width(j))
+        let extra = order.min(w, rem)
+        f.bits[j] += per * w + extra
+        rem -= extra
+    }
+    fine_bits(mut f)
+}

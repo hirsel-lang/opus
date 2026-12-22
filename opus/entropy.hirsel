@@ -191,3 +191,10 @@ pkg fn uniform(mut d: Decoder, total: u64) -> u64 noalloc {
     }
     value
 }
+
+pkg fn exhaust(mut d: Decoder, budget: u64) noalloc {
+    let used = tell(d)
+    if used < budget {
+        d.total_bits += budget - used
+    }
+}

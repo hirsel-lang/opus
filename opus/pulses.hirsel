@@ -1,0 +1,213 @@
+// Copyright (c) 2007-2008 CSIRO
+// Copyright (c) 2007-2009 Xiph.Org Foundation
+// Copyright (c) 2007-2009 Timothy B. Terriberry
+// Written by Timothy B. Terriberry and Jean-Marc Valin
+// Written by Jean-Marc Valin
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+//
+// - Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//
+// - Redistributions in binary form must reproduce the above copyright
+// notice, this list of conditions and the following disclaimer in the
+// documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+// OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+// PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+// LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+// NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+fn normalize(mut s: Spectrum, at: u64, n: u64, gain: f32) noalloc {
+    let mut sum = 0.000000000000000000000000000001f32
+    for j in at .. at + n {
+        sum += s.x[j] * s.x[j]
+    }
+    let scale = gain / float.sqrt(sum)
+    for j in at .. at + n {
+        s.x[j] *= scale
+    }
+}
+
+fn rotate_pair(mut s: Spectrum, i: u64, step: u64, c: f32, sn: f32) noalloc {
+    let x = s.x[i]
+    let y = s.x[i + step]
+    s.x[i] = c * x - sn * y
+    s.x[i + step] = c * y + sn * x
+}
+
+fn rotation(mut s: Spectrum, at: u64, n: u64, step: u64, c: f32, sn: f32) noalloc {
+    for j in 0u64 .. n - step {
+        rotate_pair(mut s, at + j, step, c, sn)
+    }
+    let mut j = int.saturating_sub(n, 2 * step)
+    while j > 0 {
+        j -= 1
+        rotate_pair(mut s, at + j, step, c, sn)
+    }
+}
+
+fn spread_pulses(mut s: Spectrum, at: u64, n: u64, k: u64, blocks: u64) noalloc {
+    if 2 * k >= n || s.spread == 0 {
+        return
+    }
+    let gain = real(n) / real(n + (20 - 5 * s.spread) * k)
+    let angle = 0.7853981633974483f32 * gain * gain
+    let c = std.float.cos_f32(angle)
+    let sn = std.float.sin_f32(angle)
+    let size = n / blocks
+    let mut stride = 0u64
+    if n >= 8 * blocks {
+        stride = 1
+        while (stride * stride + stride) * blocks + blocks / 4 < n {
+            stride += 1
+        }
+    }
+    for i in 0u64 .. blocks {
+        if stride > 0 {
+            rotation(mut s, at + size * i, size, stride, sn, c)
+        }
+        rotation(mut s, at + size * i, size, 1, c, sn)
+    }
+}
+
+// One row of the signed pulse count recurrence U. Each decoded component
+// removes one dimension, so previous rows can be reconstructed in place.
+fn pulses(
+    mut e: entropy.Decoder,
+    mut s: Spectrum,
+    at: u64,
+    n: u64,
+    count: u64,
+    blocks: u64,
+    gain: f32,
+) -> u64 noalloc {
+    let mut row: Inline[u64, 130] = [0; 130]
+    for j in 1u64 .. count + 2 {
+        row[j] = 2 * j - 1
+    }
+    for dim in 2u64 .. n {
+        let mut previous = 1u64
+        for j in 2u64 .. count + 2 {
+            let old = row[j]
+            row[j] += previous + row[j - 1]
+            previous = old
+        }
+    }
+    let mut k = count
+    let mut code = entropy.uniform(mut e, row[k] + row[k + 1])
+    let mut mask = 0u64
+    for j in 0u64 .. n {
+        let negative = code >= row[k + 1]
+        if negative {
+            code -= row[k + 1]
+        }
+        let start = k
+        while k > 0 && row[k] > code {
+            k -= 1
+        }
+        code -= row[k]
+        let amp = real(start - k)
+        s.x[at + j] = if negative {
+            -amp
+        } else {
+            amp
+        }
+        if k != start {
+            mask |= 1u64 << (j * blocks / n)
+        }
+        if j + 1 < n {
+            let mut previous = 0u64
+            for i in 1u64 .. k + 2 {
+                let old = row[i]
+                row[i] -= previous + row[i - 1]
+                previous = old
+            }
+        }
+    }
+    normalize(mut s, at, n, gain)
+    spread_pulses(mut s, at, n, count, blocks)
+    mask
+}
+
+fn random(seed: u64) -> u64 noalloc {
+    (1664525 * seed + 1013904223) & 4294967295
+}
+
+fn fill_band(
+    mut s: Spectrum,
+    at: u64,
+    n: u64,
+    low: u64,
+    blocks: u64,
+    fill: u64,
+    gain: f32,
+) -> u64 noalloc {
+    let all = (1u64 << blocks) - 1
+    let mask = all & fill
+    if mask == 0 {
+        for j in at .. at + n {
+            s.x[j] = 0.0
+        }
+        return 0
+    }
+    for j in 0u64 .. n {
+        s.seed = random(s.seed)
+        if low >= 176 {
+            let val: i32 = int.truncate(s.seed)
+            s.x[at + j] = float.from_int(val >> 20)
+        } else {
+            let noise = if s.seed & 32768 != 0 {
+                0.00390625f32
+            } else {
+                -0.00390625f32
+            }
+            s.x[at + j] = s.low[low + j] + noise
+        }
+    }
+    normalize(mut s, at, n, gain)
+    if low >= 176 {
+        all
+    } else {
+        mask
+    }
+}
+
+fn cost(base: u64, q: u64) -> i64 noalloc {
+    if q == 0 {
+        0
+    } else {
+        signed(COST[base + q]) + 1
+    }
+}
+
+fn pulse_index(base: u64, bits: i64, left: i64) -> u64 noalloc {
+    let mut lo = 0u64
+    let mut hi = COST[base]
+    while lo + 1 < hi {
+        let mid = (lo + hi + 1) / 2
+        if cost(base, mid) >= bits {
+            hi = mid
+        } else {
+            lo = mid
+        }
+    }
+    let mut q = if bits - cost(base, lo) <= cost(base, hi) - bits {
+        lo
+    } else {
+        hi
+    }
+    while q > 0 && cost(base, q) > left {
+        q -= 1
+    }
+    q
+}

@@ -1,0 +1,228 @@
+// Copyright (c) 2007-2008 CSIRO
+// Copyright (c) 2007-2010 Xiph.Org Foundation
+// Copyright (c) 2008 Gregory Maxwell
+// Written by Jean-Marc Valin and Gregory Maxwell
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+//
+// - Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//
+// - Redistributions in binary form must reproduce the above copyright
+// notice, this list of conditions and the following disclaimer in the
+// documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+// OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+// PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+// LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+// NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+fn signed(x: u64) -> i64 noalloc {
+    int.narrow(x)
+}
+
+fn index(x: i64) -> u64 noalloc {
+    int.narrow(x)
+}
+
+fn real(x: u64) -> f32 noalloc {
+    float.from_int(x)
+}
+
+fn width(i: u64) -> u64 noalloc {
+    EDGE[i + 1] - EDGE[i]
+}
+
+fn flag(x: bool) -> u64 noalloc {
+    if x {
+        1
+    } else {
+        0
+    }
+}
+
+type Filter {
+    period: u64,
+    gain: f32,
+    taps: u64
+}
+
+fn off() -> Filter noalloc {
+    Filter(period: 15, gain: 0.0, taps: 0)
+}
+
+type CeltState {
+    energy: Inline[f32, 42],
+    prev: Inline[f32, 42],
+    older: Inline[f32, 42],
+    overlap: Inline[f32, 120],
+    history: Inline[f32, 2048],
+    cursor: u64,
+    memory: Inline[f32, 2],
+    last: Filter,
+    current: Filter,
+    seed: u64
+}
+
+fn new_celt() -> CeltState noalloc {
+    CeltState(
+        energy: [0.0; 42],
+        prev: [-28.0; 42],
+        older: [-28.0; 42],
+        overlap: [0.0; 120],
+        history: [0.0; 2048],
+        cursor: 0,
+        memory: [0.0; 2],
+        last: off(),
+        current: off(),
+        seed: 0,
+    )
+}
+
+type Frame {
+    lm: u64,
+    m: u64,
+    end: u64,
+    channels: u64,
+    budget: u64,
+    transient: bool,
+    silence: bool,
+    spread: u64,
+    tf: Inline[i64, 21],
+    cap: Inline[i64, 21],
+    boost: Inline[i64, 21],
+    threshold: Inline[i64, 21],
+    trim: Inline[i64, 21],
+    bits: Inline[i64, 21],
+    fine: Inline[u64, 21],
+    priority: Inline[bool, 21],
+    coded: u64,
+    intensity: u64,
+    dual: bool,
+    balance: i64,
+    reserve: u64,
+    post: Filter
+}
+
+fn frame_info(config: u64, channels: Channels, length: u64) -> Frame noalloc {
+    let ends: Inline[u64, 4] = [13, 17, 19, 21]
+    let lm = config & 3
+    Frame(
+        lm: lm,
+        m: 1u64 << lm,
+        end: ends[(config - 16) / 4],
+        channels: 1 + flag(channels == Stereo),
+        budget: length * 8,
+        transient: false,
+        silence: false,
+        spread: 2,
+        tf: [0; 21],
+        cap: [0; 21],
+        boost: [0; 21],
+        threshold: [0; 21],
+        trim: [0; 21],
+        bits: [0; 21],
+        fine: [0; 21],
+        priority: [false; 21],
+        coded: 0,
+        intensity: 0,
+        dual: false,
+        balance: 0,
+        reserve: 0,
+        post: off(),
+    )
+}
+
+type Spectrum {
+    x: Inline[f32, 1920],
+    fold: Inline[f32, 1920],
+    low: Inline[f32, 176],
+    masks: Inline[u64, 42],
+    seed: u64,
+    left: i64,
+    band: u64,
+    spread: u64,
+    tf: i64,
+    intensity: u64,
+    mono: bool
+}
+
+fn spectrum() -> Spectrum noalloc {
+    Spectrum(
+        x: [0.0; 1920],
+        fold: [0.0; 1920],
+        low: [0.0; 176],
+        masks: [0; 42],
+        seed: 0,
+        left: 0,
+        band: 0,
+        spread: 0,
+        tf: 0,
+        intensity: 0,
+        mono: false,
+    )
+}
+
+fn history(mut st: CeltState, f: Frame) noalloc {
+    if f.channels == 1 {
+        for i in 0u64 .. 21 {
+            st.energy[21 + i] = st.energy[i]
+        }
+    }
+    for i in 0u64 .. 42 {
+        if i % 21 >= f.end {
+            st.energy[i] = 0.0
+            st.prev[i] = -28.0
+            st.older[i] = -28.0
+        } else if f.transient {
+            st.prev[i] = std.float.min_f32(st.prev[i], st.energy[i])
+        } else {
+            st.older[i] = st.prev[i]
+            st.prev[i] = st.energy[i]
+        }
+    }
+}
+
+fn celt_frame(
+    mut st: CeltState,
+    mut work: Scratch,
+    data: Bytes,
+    output_channels: u64,
+    at: u64,
+) -> Result[(), Error] noalloc {
+    if list.len(data) <= 1 {
+        return Error(Unsupported(Celt))
+    }
+    let mut e = entropy.start(data)
+    let mut f = frame_info(work.layout.config, work.layout.channels, list.len(data))
+    header(mut e, mut st, mut f)
+    allocate(mut e, mut f)
+    refine(mut e, mut st, f)
+    work.spec.seed = st.seed
+    work.spec.mono = output_channels == 1
+    shapes(mut e, mut work.spec, f)
+    let anti = f.reserve > 0 && entropy.raw(mut e, 1) != 0
+    finalize_energy(mut e, mut st, f)
+    if entropy.failed(e) || entropy.tell(e) > f.budget {
+        return Error(InvalidPacket)
+    }
+    if anti {
+        anti_collapse(mut work.spec, st, f)
+    }
+    if f.silence {
+        st.energy = [-28.0; 42]
+    }
+    synthesis(mut st, mut work.spec, mut work.transform, f, output_channels, at, mut work.output)
+    history(mut st, f)
+    st.seed = entropy.final_range(e)
+    Ok(())
+}

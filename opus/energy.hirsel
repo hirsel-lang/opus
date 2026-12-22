@@ -1,0 +1,180 @@
+// Copyright (c) 2007-2008 CSIRO
+// Copyright (c) 2007-2010 Xiph.Org Foundation
+// Copyright (c) 2008 Gregory Maxwell
+// Written by Jean-Marc Valin and Gregory Maxwell
+// Copyright (c) 2007-2009 Xiph.Org Foundation
+// Written by Jean-Marc Valin
+// Copyright (c) 2007 CSIRO
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+//
+// - Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//
+// - Redistributions in binary form must reproduce the above copyright
+// notice, this list of conditions and the following disclaimer in the
+// documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+// OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+// PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+// LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+// NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+fn laplace(mut e: entropy.Decoder, zero: u64, decay: u64) -> i64 noalloc {
+    let point = entropy.frequency(e, 32768)
+    let mut low = 0u64
+    let mut mass = zero
+    let mut value = 0i64
+    if point >= zero {
+        value = 1
+        low = zero
+        mass = ((32736 - zero) * (16384 - decay) >> 15) + 1
+        while mass > 1 && point >= low + 2 * mass {
+            low += 2 * mass
+            mass = ((mass - 1) * decay >> 14) + 1
+            value += 1
+        }
+        if mass == 1 {
+            let extra = (point - low) / 2
+            value += signed(extra)
+            low += 2 * extra
+        }
+        if point < low + mass {
+            value = -value
+        } else {
+            low += mass
+        }
+    }
+    entropy.update(mut e, low, order.min(32768u64, low + mass), 32768)
+    value
+}
+
+fn coarse(mut e: entropy.Decoder, mut st: CeltState, f: Frame, intra: bool) noalloc {
+    let predict: Inline[u64, 4] = [29440, 26112, 21248, 16384]
+    let feedback: Inline[u64, 4] = [30147, 22282, 12124, 6554]
+    let coef = if intra {
+        0.0f32
+    } else {
+        real(predict[f.lm]) / 32768.0
+    }
+    let beta = if intra {
+        4915.0f32 / 32768.0
+    } else {
+        real(feedback[f.lm]) / 32768.0
+    }
+    let mut prev: Inline[f32, 2] = [0.0; 2]
+    for i in 0u64 .. f.end {
+        let model = 42 * (2 * f.lm + flag(intra)) + 2 * i
+        if f.channels == 1 {
+            st.energy[i] = std.float.max_f32(st.energy[i], st.energy[21 + i])
+        }
+        for c in 0u64 .. f.channels {
+            let left = int.saturating_sub(f.budget, entropy.tell(e))
+            let symbol = if left >= 15 {
+                laplace(mut e, ENERGY_MODEL[model] * 128, ENERGY_MODEL[model + 1] * 64)
+            } else if left >= 2 {
+                let small: Inline[i64, 3] = [0, -1, 1]
+                small[entropy.icdf(mut e, b"\x02\x01\x00", 2)]
+            } else if left == 1 {
+                -signed(flag(entropy.bit_logp(mut e, 1)))
+            } else {
+                -1i64
+            }
+            let q: f32 = float.from_int(symbol)
+            let j = 21 * c + i
+            st.energy[j] = coef * std.float.max_f32(-9.0, st.energy[j]) + prev[c] + q
+            prev[c] = prev[c] + q - beta * q
+        }
+    }
+}
+
+fn time_frequency(mut e: entropy.Decoder, mut f: Frame) noalloc {
+    let mut logp = if f.transient {
+        2u64
+    } else {
+        4u64
+    }
+    let reserved = f.lm > 0 && entropy.tell(e) + logp + 1 <= f.budget
+    let mut current = 0u64
+    let mut changed = 0u64
+    let mut switches: Inline[u64, 21] = [0; 21]
+    for i in 0u64 .. f.end {
+        if entropy.tell(e) + logp + flag(reserved) <= f.budget && entropy.bit_logp(mut e, logp) {
+            current = 1 - current
+            changed = 1
+        }
+        switches[i] = current
+        logp = if f.transient {
+            4
+        } else {
+            5
+        }
+    }
+    let row = f.lm * 8 + 4 * flag(f.transient)
+    let select = reserved
+        && TF[row + changed] != TF[row + changed + 2]
+        && entropy.bit_logp(mut e, 1)
+    for i in 0u64 .. f.end {
+        f.tf[i] = TF[row + 2 * flag(select) + switches[i]]
+    }
+}
+
+fn header(mut e: entropy.Decoder, mut st: CeltState, mut f: Frame) noalloc {
+    f.silence = entropy.tell(e) >= f.budget || entropy.bit_logp(mut e, 15)
+    if f.silence {
+        entropy.exhaust(mut e, f.budget)
+    }
+    if !f.silence && f.budget >= 17 && entropy.bit_logp(mut e, 1) {
+        let octave = entropy.uniform(mut e, 6)
+        f.post.period = (16u64 << octave) + entropy.raw(mut e, 4 + octave) - 1
+        f.post.gain = 0.09375 * real(entropy.raw(mut e, 3) + 1)
+        if entropy.tell(e) + 2 <= f.budget {
+            f.post.taps = entropy.icdf(mut e, b"\x02\x01\x00", 2)
+        }
+    }
+    f.transient = f.lm > 0 && entropy.tell(e) + 3 <= f.budget && entropy.bit_logp(mut e, 3)
+    let intra = entropy.tell(e) + 3 <= f.budget && entropy.bit_logp(mut e, 3)
+    coarse(mut e, mut st, f, intra)
+    time_frequency(mut e, mut f)
+    if entropy.tell(e) + 4 <= f.budget {
+        f.spread = entropy.icdf(mut e, b"\x19\x17\x02\x00", 5)
+    }
+}
+
+fn refine(mut e: entropy.Decoder, mut st: CeltState, f: Frame) noalloc {
+    for i in 0u64 .. f.end {
+        let n = f.fine[i]
+        if n > 0 {
+            for c in 0u64 .. f.channels {
+                let offset = (real(entropy.raw(mut e, n)) + 0.5) / real(1u64 << n) - 0.5
+                st.energy[c * 21 + i] += offset
+            }
+        }
+    }
+}
+
+fn finalize_energy(mut e: entropy.Decoder, mut st: CeltState, f: Frame) noalloc {
+    for pass in 0u64 .. 2 {
+        for i in 0u64 .. f.end {
+            if entropy.tell(e) + f.channels > f.budget {
+                return
+            }
+            if f.fine[i] < 8 && flag(f.priority[i]) == pass {
+                for c in 0u64 .. f.channels {
+                    st.energy[
+                        c * 21 + i
+                    ] += (real(entropy.raw(mut e, 1)) - 0.5) / real(2u64 << f.fine[i])
+                }
+            }
+        }
+    }
+}

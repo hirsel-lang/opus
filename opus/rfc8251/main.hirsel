@@ -4,9 +4,8 @@ fn append_pcm(mut output: Bytes, pcm: List[f32], count: u64) {
     for i in 0u64 .. count {
         let v: f64 = float.widen(pcm[i])
         let scaled = float.round(v * 32768.0)
-        let sample: i32 = result.unwrap(float.to_int(scaled))
-        let limited = order.max(-32768i32, order.min(32767i32, sample))
-        let word: i16 = int.narrow(limited)
+        let limited = std.float.max(-32768.0, std.float.min(32767.0, scaled))
+        let word: i16 = result.unwrap(float.to_int(limited))
         list.put_word_le(mut output, word)
     }
 }
@@ -45,6 +44,7 @@ fn run(
             return Error("truncated packet header")
         }
         let length: u32 = list.word_be(data, at)
+        let reference: u32 = list.word_be(data, at + 4)
         let size: u64 = int.widen(length)
         at += 8
         if size == 0 || size > list.len(data) - at {
@@ -60,6 +60,13 @@ fn run(
                 if n != expected {
                     return Error("invalid decoded duration")
                 }
+                let actual = opus.final_range(dec)
+                let expected_range: u64 = int.widen(reference)
+                if expected_range != 0 && actual != expected_range {
+                    return Error(
+                        "testvector\(number) packet \(packets) range \(actual) expected \(expected_range)",
+                    )
+                }
                 append_pcm(mut output, pcm, n * stride)
             },
             Error(Unsupported(Silk)) => {
@@ -71,7 +78,7 @@ fn run(
             Error(Unsupported(Celt)) => {
                 celt += 1
             },
-            Error(_) => return Error("packet decode failed"),
+            Error(_) => return Error("testvector\(number) packet \(packets) failed to decode"),
         }
         packets += 1
         at += size

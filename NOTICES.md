@@ -34,3 +34,11 @@ and Koen Vos. [Entropy decoding](opus/entropy.hirsel) adapts `celt/entdec.c`,
 `celt/entcode.c` and `celt/entcode.h` by Timothy B. Terriberry and Xiph.Org.
 The source files retain the applicable two-clause BSD notices. See also
 [COPYING.opus](COPYING.opus) and the [Opus patent grants](https://opus-codec.org/license/).
+
+The native CELT decoder adapts `celt/celt_decoder.c`, `celt/celt.c`,
+`celt/quant_bands.c`, `celt/laplace.c`, `celt/rate.c`, `celt/rate.h`,
+`celt/bands.c`, `celt/mathops.h`, `celt/cwrs.c`, `celt/vq.c` and `celt/mdct.c`
+at the same revision. The mode tables include values from `celt/modes.c`
+and `celt/static_modes_float.h`. Copyright CSIRO, Xiph.Org Foundation,
+Gregory Maxwell, Jean-Marc Valin and Timothy B. Terriberry. Individual
+credits and license terms are preserved in the Hirsel sources.

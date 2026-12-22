@@ -1,19 +1,23 @@
-//! Native Opus at 48 kHz. PCM synthesis and loss recovery are not available yet.
+//! Native Opus at 48 kHz. CELT packets only.
 
 pub opaque type Decoder {
-    channels: Channels
+    channels: Channels,
+    celt: CeltState
 }
 
 pub opaque type Scratch {
-    layout: Packet
+    layout: Packet,
+    spec: Spectrum,
+    transform: Transform,
+    output: Inline[f32, 11520]
 }
 
 pub fn decoder(channels: Channels) -> Decoder noalloc {
-    Decoder(channels: channels)
+    Decoder(channels: channels, celt: new_celt())
 }
 
 pub fn scratch() -> Scratch noalloc {
-    Scratch(layout: packet())
+    Scratch(layout: packet(), spec: spectrum(), transform: transform(), output: [0.0; 11520])
 }
 
 pub fn reset(mut d: Decoder) noalloc {
@@ -35,7 +39,12 @@ fn capacity(d: Decoder, samples: u64, pcm: List[f32]) -> Result[(), Error] noall
     Ok(())
 }
 
-/// Decode a received packet, including a TOC-only silence packet.
+/// Entropy range of the last successfully decoded frame. Zero after reset.
+pub fn final_range(d: Decoder) -> u64 noalloc {
+    d.celt.seed
+}
+
+/// Decode a CELT packet. Silence requiring concealment is still unsupported.
 /// PCM is interleaved. The return value counts frames per channel.
 pub fn decode(
     mut d: Decoder,
@@ -45,7 +54,24 @@ pub fn decode(
 ) -> Result[u64, Error] noalloc {
     let n = parse(mut work.layout, data)?
     capacity(d, n, pcm)?
-    Error(Unsupported(work.layout.mode))
+    if work.layout.mode != Celt {
+        return Error(Unsupported(work.layout.mode))
+    }
+    let mut state = d.celt
+    let stride = 1 + flag(d.channels == Stereo)
+    let mut at = work.layout.payload
+    let mut offset = 0u64
+    for i in 0u64 .. work.layout.count {
+        let end = at + work.layout.lengths[i]
+        celt_frame(mut state, mut work, list.slice(data, at, end), stride, offset)?
+        at = end
+        offset += stride * work.layout.samples_per_frame
+    }
+    d.celt = state
+    for j in 0u64 .. offset {
+        let _ = list.set(mut pcm, j, work.output[j])
+    }
+    Ok(n)
 }
 
 /// Conceal a missing duration in 2.5 ms units expressed as samples per channel.
@@ -56,7 +82,11 @@ pub fn conceal(
     mut pcm: List[f32],
 ) -> Result[u64, Error] noalloc {
     capacity(d, samples, pcm)?
-    Error(NoHistory)
+    if d.celt.seed == 0 {
+        Error(NoHistory)
+    } else {
+        Error(Unsupported(Celt))
+    }
 }
 
 /// Recover the missing audio preceding the supplied packet.

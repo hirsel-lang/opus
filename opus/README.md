@@ -1,8 +1,9 @@
 # hirsel.ai/opus
 
-Native Hirsel packet framing and range decoding for [RFC 6716](https://www.rfc-editor.org/rfc/rfc6716)
+Native Hirsel CELT decoding for [RFC 6716](https://www.rfc-editor.org/rfc/rfc6716)
 with [RFC 8251](https://www.rfc-editor.org/rfc/rfc8251). This workspace has no
-foreign bindings. PCM synthesis, loss recovery and encoding are still pending.
+foreign bindings. It decodes 48 kHz mono and stereo CELT packets. SILK, hybrid,
+mode transitions, loss recovery and encoding are still pending.
 Keep live packets on the contained packages.
 
 ## Reading packets
@@ -36,17 +37,44 @@ The following plain functions require no grants, are checked `noalloc` and
 do not wait. Durations and successful return counts are samples per channel.
 
 - `decode(mut dec, mut work, packet, mut pcm)` takes a received packet,
-  including a TOC-only silence packet.
+  returning interleaved PCM on success. A TOC-only packet needs concealment.
 - `conceal(mut dec, mut work, samples, mut pcm)` handles missing audio.
 - `recover(mut dec, mut work, next_packet, samples, mut pcm)` requests FEC
   for the loss before the next packet.
 - `reset(mut dec)` clears the stream while preserving output channels.
+- `final_range(dec)` returns the last decoded frame’s entropy range or zero
+  after reset. Compare it with `OPUS_GET_FINAL_RANGE` on a stock decoder.
 
-At present decode and recovery validate framing and capacity, then return
-`Error(Unsupported(mode))`. Concealment has no decoded history and returns
-`Error(NoHistory)` for a valid request. No PCM is written on these refusals.
-The internal range reader uses integer arithmetic, independent forward and
-reverse byte cursors, and bit counts in whole or eighth bits.
+```hirsel
+let mut dec = opus.decoder(Mono)
+let mut work = opus.scratch()
+let mut pcm: List[f32] = list.with_capacity(opus.MAX_SAMPLES)
+list.fill(mut pcm, opus.MAX_SAMPLES, 0.0)
+let frames = opus.decode(mut dec, mut work, packet, mut pcm)?
+```
+
+SILK and hybrid packets, CELT frames shorter than two bytes, and recovery
+requests return `Error(Unsupported(mode))` after input validation.
+Concealment returns `NoHistory` before the first decode and `Unsupported(Celt)`
+afterwards. Treat the first unsupported packet as a break in the stream.
+Decode commits history and PCM only after every frame succeeds. Reuse
+scratch across streams sequentially. Reset the decoder at a new stream.
+
+## CELT limits
+
+The decoder uses integer range arithmetic and eighth-bit allocation, then
+floating-point spectral reconstruction and an inverse MDCT. Each frame has
+at most 21 bands per channel and 960 samples per channel. A band has at most
+176 coefficients. Recursive splits halve the dimension at most four times.
+The pulse decoder stores one row of at most 130 counts. The FFT uses at most
+480 complex values. Short transforms share the same storage.
+
+Per stream, the main storage is 2,048 filtered samples, 120 overlap samples
+and 126 energy values, all `f32`. Scratch includes an 11,520-sample PCM staging
+area, two 1,920-value spectral arrays, 176 folding values and 3,900 transform
+values. These are array capacities, excluding metadata and stack temporaries.
+The synthesis law runs a two-frame stock packet with `bound bytes 0` and
+checks the mono downmix and stereo output against Xiph 1.5.2 after reset.
 
 ## Reproduce
 
@@ -61,7 +89,8 @@ The second command fetches the [Xiph vectors](https://downloads.xiph.org/release
 outside Git and verifies SHA-256
 `6b26a22f9ba87b2b836906a9bb7afec5f8e54d49553b1200382520ee6fedfa55`.
 The Hirsel runner reads all 12 streams in mono and stereo at 48 kHz, with
-fresh state per stream. It checks aggregate packet duration against the
+fresh state per stream. It checks nonzero packet range words on decoded
+packets and aggregate packet duration against the
 reference length even when a mode is missing. An unsupported packet
 disqualifies the whole stream.
 Only complete PCM runs go to Xiph 1.5.2's separate `opus_compare` process.

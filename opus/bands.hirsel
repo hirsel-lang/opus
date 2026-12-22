@@ -1,0 +1,649 @@
+// Copyright (c) 2007-2008 CSIRO
+// Copyright (c) 2007-2009 Xiph.Org Foundation
+// Copyright (c) 2008-2009 Gregory Maxwell
+// Written by Jean-Marc Valin and Gregory Maxwell
+// Copyright (c) 2002-2008 Jean-Marc Valin
+// Written by Jean-Marc Valin
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+//
+// - Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//
+// - Redistributions in binary form must reproduce the above copyright
+// notice, this list of conditions and the following disclaimer in the
+// documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+// OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+// PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+// LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+// NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+fn frac_mul(x: i64, y: i64) -> i64 noalloc {
+    (16384 + x * y) >> 15
+}
+
+fn cosine_q15(angle: u64) -> i64 noalloc {
+    let x = signed((4096 + angle * angle) >> 13)
+    32768 - x + frac_mul(x, -7651 + frac_mul(x, 8277 + frac_mul(-626, x)))
+}
+
+fn log_component(x: i64) -> i64 noalloc {
+    let bits: u64 = int.widen(64u32 - int.leading_zeros(index(x)))
+    let norm = x * (1i64 << (15 - signed(bits)))
+    signed(bits) * 2048 + frac_mul(norm, frac_mul(norm, -2597) + 7932)
+}
+
+fn resolution(n: u64, bits: i64, cap: i64, stereo: bool) -> u64 noalloc {
+    let two = stereo && n == 2
+    let den = signed(2 * n - 1 - flag(two))
+    let offset = (cap >> 1) -
+        if two {
+            16i64
+        } else {
+            4i64
+        }
+    let qb = order.min(64i64, order.min(bits - cap - 32, (bits + den * offset) / den))
+    if qb < 4 {
+        return 1
+    }
+    let exp: Inline[u64, 8] = [16384, 17866, 19483, 21247, 23170, 25267, 27554, 30048]
+    let q = exp[index(qb) % 8] >> (14 - index(qb) / 8)
+    ((q + 1) / 2) * 2
+}
+
+fn read_angle(mut e: entropy.Decoder, q: u64, n: u64, stereo: bool, time: bool) -> u64 noalloc {
+    let half = q / 2 + 1
+    if stereo && n > 2 {
+        let total = 4 * half - 1
+        let freq = entropy.frequency(e, total)
+        if freq < 3 * half {
+            let x = freq / 3
+            entropy.update(mut e, 3 * x, 3 * x + 3, total)
+            return x
+        }
+        entropy.update(mut e, freq, freq + 1, total)
+        return freq - 2 * half
+    }
+    if stereo || time {
+        return entropy.uniform(mut e, q + 1)
+    }
+    let total = half * half
+    let freq = entropy.frequency(e, total)
+    let mut low = 0u64
+    for x in 0u64 .. q + 1 {
+        let high = low + 1 + order.min(x, q - x)
+        if freq < high {
+            entropy.update(mut e, low, high, total)
+            return x
+        }
+        low = high
+    }
+    0
+}
+
+type Split {
+    angle: u64,
+    mid: f32,
+    side: f32,
+    delta: i64,
+    bits: i64,
+    fill: u64,
+    invert: bool
+}
+
+fn split(
+    mut e: entropy.Decoder,
+    mut s: Spectrum,
+    n: u64,
+    bits: i64,
+    blocks: u64,
+    lm: i64,
+    stereo: bool,
+    time: bool,
+    fill: u64,
+) -> Split noalloc {
+    let before = entropy.tell_frac(e)
+    let q = if stereo && s.band >= s.intensity {
+        1u64
+    } else {
+        resolution(n, bits, LOG_N[s.band] + lm * 8, stereo)
+    }
+    let mut a = 0u64
+    let mut invert = false
+    if q != 1 {
+        a = read_angle(mut e, q, n, stereo, time) * 16384 / q
+    } else if stereo && bits > 16 && s.left > 16 {
+        invert = entropy.bit_logp(mut e, 2) && !s.mono
+    }
+    let spent = signed(entropy.tell_frac(e) - before)
+    s.left -= spent
+    let mut mid = 32767i64
+    let mut side = 0i64
+    let mut delta = -16384i64
+    let mut mask = fill
+    if a == 0 {
+        mask &= (1u64 << blocks) - 1
+    } else if a == 16384 {
+        mid = 0
+        side = 32767
+        delta = 16384
+        mask &= ((1u64 << blocks) - 1) << blocks
+    } else {
+        mid = cosine_q15(a)
+        side = cosine_q15(16384 - a)
+        delta = frac_mul(signed((n - 1) * 128), log_component(side) - log_component(mid))
+        if time && !stereo {
+            if a > 8192 {
+                delta -= delta >> (4 - lm)
+            } else {
+                delta = order.min(0i64, delta + signed((n * 8) >> index(5 - lm)))
+            }
+        }
+    }
+    Split(
+        angle: a,
+        mid: real(index(mid)) / 32768.0,
+        side: real(index(side)) / 32768.0,
+        delta: delta,
+        bits: bits - spent,
+        fill: mask,
+        invert: invert,
+    )
+}
+
+// Each split halves the dimension and decrements lm. Even at 20 ms
+// the last possible split goes from lm=0 to -1.
+fn partition(
+    mut e: entropy.Decoder,
+    mut s: Spectrum,
+    at: u64,
+    n: u64,
+    bits: i64,
+    blocks: u64,
+    lm: i64,
+    low: u64,
+    gain: f32,
+    fill: u64,
+) -> u64 noalloc {
+    let base = index(CACHE[index(lm + 1) * 21 + s.band])
+    if lm < 0 || n <= 2 || bits <= signed(COST[base + COST[base]]) + 12 {
+        let q = pulse_index(base, bits, s.left)
+        s.left -= cost(base, q)
+        if q == 0 {
+            return fill_band(mut s, at, n, low, blocks, fill, gain)
+        }
+        let k = if q < 8 {
+            q
+        } else {
+            (8 + q % 8) << (q / 8 - 1)
+        }
+        return pulses(mut e, mut s, at, n, k, blocks, gain)
+    }
+    let half = n / 2
+    let b = (blocks + 1) / 2
+    let mask = if blocks == 1 {
+        (fill & 1) | (fill << 1)
+    } else {
+        fill
+    }
+    let t = split(mut e, mut s, half, bits, b, lm - 1, false, blocks > 1, mask)
+    let mut mid = order.max(0i64, order.min(t.bits, (t.bits - t.delta) / 2))
+    let mut side = t.bits - mid
+    let left = s.left
+    let mut x = 0u64
+    let mut y = 0u64
+    if mid >= side {
+        x = partition(mut e, mut s, at, half, mid, b, lm - 1, low, gain * t.mid, t.fill)
+        if t.angle != 0 {
+            side += order.max(0i64, mid - (left - s.left) - 24)
+        }
+        y = partition(
+            mut e,
+            mut s,
+            at + half,
+            half,
+            side,
+            b,
+            lm - 1,
+            low + half,
+            gain * t.side,
+            t.fill >> b,
+        )
+    } else {
+        y = partition(
+            mut e,
+            mut s,
+            at + half,
+            half,
+            side,
+            b,
+            lm - 1,
+            low + half,
+            gain * t.side,
+            t.fill >> b,
+        )
+        if t.angle != 16384 {
+            mid += order.max(0i64, side - (left - s.left) - 24)
+        }
+        x = partition(mut e, mut s, at, half, mid, b, lm - 1, low, gain * t.mid, t.fill)
+    }
+    x | (y << (blocks / 2))
+}
+
+fn haar(mut s: Spectrum, at: u64, n: u64, stride: u64, low: bool) noalloc {
+    for pair in 0u64 .. n / (2 * stride) {
+        for j in 0u64 .. stride {
+            let i = at + 2 * stride * pair + j
+            let a = if low {
+                s.low[i]
+            } else {
+                s.x[i]
+            }
+            let b = if low {
+                s.low[i + stride]
+            } else {
+                s.x[i + stride]
+            }
+            let sum = (a + b) * 0.7071067811865476
+            let diff = (a - b) * 0.7071067811865476
+            if low {
+                s.low[i] = sum
+                s.low[i + stride] = diff
+            } else {
+                s.x[i] = sum
+                s.x[i + stride] = diff
+            }
+        }
+    }
+}
+
+fn shuffle(mut s: Spectrum, at: u64, n: u64, stride: u64, long: bool, low: bool) noalloc {
+    let mut tmp: Inline[f32, 176] = [0.0; 176]
+    let size = n / stride
+    for i in 0u64 .. stride {
+        let row = if long {
+            HADAMARD[stride - 2 + i]
+        } else {
+            i
+        }
+        for j in 0u64 .. size {
+            let a = row * size + j
+            let b = j * stride + i
+            if low {
+                tmp[a] = s.low[b]
+            } else {
+                tmp[b] = s.x[at + a]
+            }
+        }
+    }
+    for j in 0u64 .. n {
+        if low {
+            s.low[j] = tmp[j]
+        } else {
+            s.x[at + j] = tmp[j]
+        }
+    }
+}
+
+fn single(mut e: entropy.Decoder, mut s: Spectrum, at: u64) noalloc {
+    let mut negative = false
+    if s.left >= 8 {
+        negative = entropy.raw(mut e, 1) != 0
+        s.left -= 8
+    }
+    s.x[at] = if negative {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
+// Source and destination index the two 960-bin folding planes. An index
+// beyond both planes disables folding for the corresponding direction.
+fn band(
+    mut e: entropy.Decoder,
+    mut s: Spectrum,
+    at: u64,
+    n: u64,
+    bits: i64,
+    blocks: u64,
+    lm: i64,
+    source: u64,
+    dest: u64,
+    gain: f32,
+    fill: u64,
+) -> u64 noalloc {
+    if n == 1 {
+        single(mut e, mut s, at)
+        if dest < 1920 {
+            s.fold[dest] = s.x[at]
+        }
+        return 1
+    }
+    let low = source < 1920
+    if low {
+        for j in 0u64 .. n {
+            s.low[j] = s.fold[source + j]
+        }
+    }
+    let recombine = index(order.max(0i64, s.tf))
+    let mut mask = fill
+    let join: Inline[u64, 16] = [0, 1, 1, 1, 2, 3, 3, 3, 2, 3, 3, 3, 2, 3, 3, 3]
+    for k in 0u64 .. recombine {
+        if low {
+            haar(mut s, 0, n, 1u64 << k, true)
+        }
+        mask = join[mask & 15] | (join[(mask >> 4) & 15] << 2)
+    }
+    let mut b = blocks >> recombine
+    let mut divide = 0u64
+    while (n / b) % 2 == 0 && signed(divide) < -s.tf {
+        if low {
+            haar(mut s, 0, n, b, true)
+        }
+        mask |= mask << b
+        b *= 2
+        divide += 1
+    }
+    if low && b > 1 {
+        shuffle(mut s, 0, n, b << recombine, blocks == 1, true)
+    }
+    let from = if low {
+        0u64
+    } else {
+        176u64
+    }
+    let mut cm = partition(mut e, mut s, at, n, bits, b, lm, from, gain, mask)
+    if b > 1 {
+        shuffle(mut s, at, n, b << recombine, blocks == 1, false)
+    }
+    for k in 0u64 .. divide {
+        b /= 2
+        cm |= cm >> b
+        haar(mut s, at, n, b, false)
+    }
+    let expand: Inline[
+        u64,
+        16,
+    ] = [0, 3, 12, 15, 48, 51, 60, 63, 192, 195, 204, 207, 240, 243, 252, 255]
+    for k in 0u64 .. recombine {
+        cm = expand[cm & 15]
+        haar(mut s, at, n, 1u64 << k, false)
+    }
+    if dest < 1920 {
+        let scale = float.sqrt(real(n))
+        for j in 0u64 .. n {
+            s.fold[dest + j] = s.x[at + j] * scale
+        }
+    }
+    cm & ((1u64 << blocks) - 1)
+}
+
+fn merge(mut s: Spectrum, at: u64, n: u64, mid: f32) noalloc {
+    let mut cross = 0.0f32
+    let mut power = 0.0f32
+    for j in at .. at + n {
+        cross += s.x[j] * s.x[960 + j]
+        power += s.x[960 + j] * s.x[960 + j]
+    }
+    let l = mid * mid + power - 2.0 * mid * cross
+    let r = mid * mid + power + 2.0 * mid * cross
+    if float.lt(l, 0.0006) || float.lt(r, 0.0006) {
+        for j in at .. at + n {
+            s.x[960 + j] = s.x[j]
+        }
+        return
+    }
+    let lg = 1.0f32 / float.sqrt(l)
+    let rg = 1.0f32 / float.sqrt(r)
+    for j in at .. at + n {
+        let x = mid * s.x[j]
+        let y = s.x[j + 960]
+        s.x[j] = (x - y) * lg
+        s.x[j + 960] = (x + y) * rg
+    }
+}
+
+fn stereo_band(
+    mut e: entropy.Decoder,
+    mut s: Spectrum,
+    at: u64,
+    n: u64,
+    bits: i64,
+    blocks: u64,
+    lm: i64,
+    source: u64,
+    fill: u64,
+) -> u64 noalloc {
+    if n == 1 {
+        single(mut e, mut s, at)
+        single(mut e, mut s, at + 960)
+        s.fold[at] = s.x[at]
+        return 1
+    }
+    let t = split(mut e, mut s, n, bits, blocks, lm, true, false, fill)
+    let mut cm = 0u64
+    if n == 2 {
+        let cost_sign = t.angle != 0 && t.angle != 16384
+        let sign = if cost_sign && entropy.raw(mut e, 1) != 0 {
+            -1.0f32
+        } else {
+            1.0f32
+        }
+        s.left -= 8 * signed(flag(cost_sign))
+        let x = if t.angle > 8192 {
+            at + 960
+        } else {
+            at
+        }
+        let y = if t.angle > 8192 {
+            at
+        } else {
+            at + 960
+        }
+        cm = band(
+            mut e,
+            mut s,
+            x,
+            2,
+            t.bits - 8 * signed(flag(cost_sign)),
+            blocks,
+            lm,
+            source,
+            at,
+            1.0,
+            fill,
+        )
+        s.x[y] = -sign * s.x[x + 1]
+        s.x[y + 1] = sign * s.x[x]
+        for j in at .. at + 2 {
+            let l = t.mid * s.x[j]
+            let r = t.side * s.x[j + 960]
+            s.x[j] = l - r
+            s.x[j + 960] = l + r
+        }
+    } else {
+        let mut mid = order.max(0i64, order.min(t.bits, (t.bits - t.delta) / 2))
+        let mut side = t.bits - mid
+        let left = s.left
+        if mid >= side {
+            cm = band(mut e, mut s, at, n, mid, blocks, lm, source, at, 1.0, t.fill)
+            if t.angle != 0 {
+                side += order.max(0i64, mid - (left - s.left) - 24)
+            }
+            cm |= band(
+                mut e,
+                mut s,
+                at + 960,
+                n,
+                side,
+                blocks,
+                lm,
+                1920,
+                1920,
+                t.side,
+                t.fill >> blocks,
+            )
+        } else {
+            cm = band(
+                mut e,
+                mut s,
+                at + 960,
+                n,
+                side,
+                blocks,
+                lm,
+                1920,
+                1920,
+                t.side,
+                t.fill >> blocks,
+            )
+            if t.angle != 16384 {
+                mid += order.max(0i64, side - (left - s.left) - 24)
+            }
+            cm |= band(mut e, mut s, at, n, mid, blocks, lm, source, at, 1.0, t.fill)
+        }
+        merge(mut s, at, n, t.mid)
+    }
+    if t.invert {
+        for j in at .. at + n {
+            s.x[960 + j] = -s.x[960 + j]
+        }
+    }
+    cm
+}
+
+fn shapes(mut e: entropy.Decoder, mut s: Spectrum, f: Frame) noalloc {
+    let blocks = if f.transient {
+        f.m
+    } else {
+        1u64
+    }
+    let lm = signed(f.lm)
+    let mut balance = f.balance
+    let mut dual = f.dual
+    let mut anchor = 0u64
+    let mut update = true
+    s.intensity = f.intensity
+    s.spread = f.spread
+    for i in 0u64 .. f.end {
+        let n = f.m * width(i)
+        let at = f.m * EDGE[i]
+        let tell = signed(entropy.tell_frac(e))
+        if i != 0 {
+            balance -= tell
+        }
+        s.left = signed(8 * f.budget - f.reserve) - tell - 1
+        s.band = i
+        s.tf = f.tf[i]
+        let mut bits = 0i64
+        if i < f.coded {
+            let share = balance / signed(order.min(3u64, f.coded - i))
+            bits = order.max(0i64, order.min(16383i64, order.min(s.left + 1, f.bits[i] + share)))
+        }
+        if at >= n && (update || anchor == 0) {
+            anchor = i
+        }
+        let mut source = 1920u64
+        let mut x = (1u64 << blocks) - 1
+        let mut y = x
+        if anchor != 0 && (s.spread != 3 || blocks > 1 || s.tf < 0) {
+            source = int.saturating_sub(f.m * EDGE[anchor], n)
+            x = 0
+            y = 0
+            for j in 0u64 .. i {
+                if f.m * EDGE[j + 1] > source && f.m * EDGE[j] < source + n {
+                    x |= s.masks[j]
+                    y |= s.masks[21 + j]
+                }
+            }
+        }
+        if dual && i == f.intensity {
+            dual = false
+            for j in 0u64 .. at {
+                s.fold[j] = 0.5 * (s.fold[j] + s.fold[j + 960])
+            }
+        }
+        if dual {
+            x = band(mut e, mut s, at, n, bits / 2, blocks, lm, source, at, 1.0, x)
+            y = band(
+                mut e,
+                mut s,
+                at + 960,
+                n,
+                bits / 2,
+                blocks,
+                lm,
+                source + 960,
+                at + 960,
+                1.0,
+                y,
+            )
+        } else {
+            if f.channels == 2 {
+                x = stereo_band(mut e, mut s, at, n, bits, blocks, lm, source, x | y)
+            } else {
+                x = band(mut e, mut s, at, n, bits, blocks, lm, source, at, 1.0, x)
+            }
+            y = x
+        }
+        s.masks[i] = x
+        s.masks[21 + i] = y
+        balance += f.bits[i] + tell
+        update = bits > signed(n * 8)
+    }
+}
+
+fn anti_collapse(mut s: Spectrum, st: CeltState, f: Frame) noalloc {
+    let mut seed = s.seed
+    for i in 0u64 .. f.end {
+        let n = width(i) * f.m
+        let depth = index(f.bits[i] + 1) / n
+        let threshold = 0.5f32 * std.float.exp2_f32(-0.125 * real(depth))
+        for c in 0u64 .. f.channels {
+            let j = 21 * c + i
+            let mut first = st.prev[j]
+            let mut second = st.older[j]
+            if f.channels == 1 {
+                first = std.float.max_f32(first, st.prev[21 + i])
+                second = std.float.max_f32(second, st.older[21 + i])
+            }
+            let diff = std.float.max_f32(0.0, st.energy[j] - std.float.min_f32(first, second))
+            let scale = if f.lm == 3 {
+                2.82842712f32
+            } else {
+                2.0f32
+            }
+            let r = std.float.min_f32(threshold, scale * std.float.exp2_f32(-diff))
+                / float.sqrt(real(n))
+            let at = 960 * c + EDGE[i] * f.m
+            let mut changed = false
+            for k in 0u64 .. f.m {
+                if s.masks[j] & (1u64 << k) == 0 {
+                    for sample in 0u64 .. width(i) {
+                        seed = random(seed)
+                        s.x[at + sample * f.m + k] = if seed & 32768 != 0 {
+                            r
+                        } else {
+                            -r
+                        }
+                    }
+                    changed = true
+                }
+            }
+            if changed {
+                normalize(mut s, at, n, 1.0)
+            }
+        }
+    }
+}

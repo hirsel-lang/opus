@@ -107,3 +107,213 @@ fn law_entropy_overlap() {
     assert(entropy.uniform(mut bad, 257) == 256)
     assert(entropy.failed(bad))
 }
+
+// Xiph 1.5.2 restricted-lowdelay CBR, stereo at 96 kbit/s. Two 120-frame
+// packets carrying 16000*sin(.17*t) and 10000*cos(.27*t) in signed PCM16.
+fn tones() -> Bytes {
+    let mut packet: Bytes = list.new()
+    list.append(
+        mut packet,
+        b"\xe5\x75\x39\xe1\xa4\xd8\x21\x74\xc2\x29\xb5\xeb\x2b\x26\x43\x6b\x0a\x65\x24\x90\x52\xd1\x1b\x0c\x69\xae\x0e\x21\xe3\xda",
+    )
+    list.append(
+        mut packet,
+        b"\xb4\xd0\xf8\xe6\x0a\xec\xfb\xfa\x2c\xb5\xc4\x67\x84\x1d\x69\x31\xaa\x13\x28\xdf\xed\xa2\x6e\x3a\x80\x50\x00\x85\x88",
+    )
+    packet
+}
+
+@test
+fn law_celt_synthesis() {
+    let mono: Inline[
+        f32,
+        8,
+    ] = [
+        0.063438646,
+        0.006080890,
+        -0.221477836,
+        0.169684365,
+        -0.007285349,
+        0.114026487,
+        -0.395329624,
+        0.359054178,
+    ]
+    let right: Inline[
+        f32,
+        8,
+    ] = [
+        0.169051021,
+        -0.012907412,
+        -0.246088713,
+        0.102125697,
+        0.324300349,
+        -0.182109788,
+        -0.314411998,
+        0.231927827,
+    ]
+    let mut work = opus.scratch()
+    let packet = tones()
+    for channels in 1u64 .. 3 {
+        let mut d = opus.decoder(
+            if channels == 1 {
+                Mono
+            } else {
+                Stereo
+            },
+        )
+        let mut pcm: List[f32] = list.new()
+        list.fill(mut pcm, 240 * channels + 1, 0.5)
+        for pass in 0u64 .. 2 {
+            let decoded = bound bytes 0 {
+                opus.decode(mut d, mut work, packet, mut pcm)
+            }
+            assert(result.unwrap(decoded) == Ok(240))
+            assert(opus.final_range(d) == 356257536)
+            for i in 0u64 .. 8 {
+                let v = pcm[(120 + 17 * i) * channels + channels - 1]
+                let reference = if channels == 1 {
+                    mono[i]
+                } else {
+                    right[i]
+                }
+                assert(float.lt(float.abs(v - reference), 0.00002))
+            }
+            assert(float.eq(pcm[240 * channels], 0.5))
+            assert(opus.conceal(mut d, mut work, 120, mut pcm) == Error(Unsupported(Celt)))
+            opus.reset(mut d)
+            assert(opus.final_range(d) == 0)
+        }
+    }
+}
+
+@test
+fn law_celt_atomic_refusal() {
+    let mut d = opus.decoder(Mono)
+    let mut work = opus.scratch()
+    let mut pcm: List[f32] = list.new()
+    list.fill(mut pcm, 240, 0.125)
+    let packet = tones()
+    let mut short: Bytes = list.new()
+    list.append(mut short, b"\xe6\x1d")
+    list.append(mut short, list.slice(packet, 1, 30))
+    assert(opus.decode(mut d, mut work, short, mut pcm) == Error(Unsupported(Celt)))
+    assert(opus.final_range(d) == 0)
+    for v in pcm {
+        assert(float.eq(v, 0.125))
+    }
+    assert(opus.decode(mut d, mut work, packet, mut pcm) == Ok(240))
+    assert(float.lt(float.abs(pcm[222] + 0.395329624), 0.00002))
+}
+
+@test
+fn law_celt_silent_packet_limit() {
+    let mut d = opus.decoder(Stereo)
+    let mut work = opus.scratch()
+    let mut pcm: List[f32] = list.new()
+    list.fill(mut pcm, 11520, 1.0)
+    let mut packet: Bytes = list.new()
+    list.append(mut packet, b"\xe7\x30")
+    for i in 0u64 .. 48 {
+        list.append(mut packet, b"\xff\xfe")
+    }
+    assert(opus.decode(mut d, mut work, packet, mut pcm) == Ok(5760))
+    for sample in pcm {
+        assert(float.lt(float.abs(sample), 0.000001))
+    }
+}
+
+@test
+fn law_celt_bit_budgets() {
+    // OPUS_GET_FINAL_RANGE after OPUS_RESET_STATE and opus_decode_float
+    // on all CELT configurations, with two or 1275 zero payload bytes.
+    let ranges: Inline[
+        u64,
+        64,
+    ] = [
+        58718464,
+        29359232,
+        51378656,
+        25689328,
+        51378656,
+        25689328,
+        51378656,
+        25689328,
+        29359232,
+        29359232,
+        25689328,
+        25689328,
+        25689328,
+        25689328,
+        25689328,
+        25689328,
+        29359232,
+        29359232,
+        25689328,
+        25689328,
+        25689328,
+        25689328,
+        25689328,
+        25689328,
+        29359232,
+        29359232,
+        25689328,
+        25689328,
+        25689328,
+        25689328,
+        25689328,
+        25689328,
+        59337248,
+        65687848,
+        1695866880,
+        179589888,
+        1061158912,
+        512491520,
+        20512768,
+        12648448,
+        41757696,
+        630640384,
+        11606784,
+        41389824,
+        1308622848,
+        45547520,
+        17235968,
+        9764864,
+        865898496,
+        18198976,
+        345145600,
+        634192128,
+        796917760,
+        926416896,
+        9961472,
+        14942208,
+        93614032,
+        239341824,
+        40316416,
+        38001408,
+        1753219072,
+        28639232,
+        28311552,
+        1124073472,
+    ]
+    let mut packet: Bytes = list.new()
+    list.fill(mut packet, 1276, 0)
+    let mut d = opus.decoder(Stereo)
+    let mut work = opus.scratch()
+    let mut pcm: List[f32] = list.new()
+    list.fill(mut pcm, 1920, 0.0)
+    for i in 0u64 .. 64 {
+        let toc: u8 = int.narrow(128 + 4 * (i % 32))
+        let _ = list.set(mut packet, 0, toc)
+        let end = if i < 32 {
+            3u64
+        } else {
+            1276u64
+        }
+        opus.reset(mut d)
+        let result = opus.decode(mut d, mut work, list.slice(packet, 0, end), mut pcm)
+        assert(result == Ok(120u64 << ((i / 2) % 4)))
+        if opus.final_range(d) != ranges[i] {
+            fail("CELT budget case \(i)")
+        }
+    }
+}
