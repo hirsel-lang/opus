@@ -47,6 +47,10 @@ build_variant() {
     mkdir -p "$vstage"
     tar -xf "$archive" -C "$vstage"
     local opus="$vstage/opus-1.5.2"
+    # libopus has neural SIMD kernels only for x86 and ARM; add ours.
+    cp "$root/c/vec_wasm.h" "$opus/dnn/vec_wasm.h"
+    sed -i 's|^#include "vec_neon.h"$|&\n#elif defined(__wasm_simd128__)\n#include "vec_wasm.h"|' "$opus/dnn/vec.h"
+    grep -q vec_wasm.h "$opus/dnn/vec.h"
 
     mkdir -p "$(dirname "$out_wasm")"
     if [[ ! -f $out_wasm ]]; then

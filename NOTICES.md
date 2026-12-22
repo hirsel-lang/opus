@@ -19,3 +19,5 @@ libopus and includes the upstream RFC 8251 comparison utility source.
     and OSCE neural model weights)
   - `scripts/opus_compare.c` (Xiph RFC 8251 perceptual comparison utility,
     BSD-3-Clause)
+  - `c/vec_wasm.h` (WebAssembly SIMD versions of the kernels in libopus
+    `dnn/vec.h`, BSD-3-Clause)

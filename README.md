@@ -22,7 +22,9 @@ and need no CLI `--grant Foreign=...`.
 
 Set `HIRSEL` to a toolchain with Contained foreign support, `ZIG` to Zig 0.16.0
 and `LLVM_OBJCOPY` to `llvm-objcopy`. Run `./build.sh` (or `./build.sh standard`
-/ `./build.sh dnn`) to compile the pinned libopus 1.5.2 release tarball. Third-party
+/ `./build.sh dnn`) to compile the pinned libopus 1.5.2 release tarball. The build adds
+[`c/vec_wasm.h`](c/vec_wasm.h), WebAssembly SIMD versions of libopus's neural
+kernels, which upstream has only for x86 and ARM. Third-party
 notices and license terms are in [`NOTICES.md`](NOTICES.md) and
 [`COPYING.opus`](COPYING.opus).
 
