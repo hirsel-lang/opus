@@ -48,7 +48,7 @@ pub opaque resource type Encoder {
     p: foreign.Ptr[EncoderHandle],
     channels: u64
 } drop(e) {
-    native.encoder_destroy(e.f, e.p)
+    result.unwrap(native.encoder_destroy(e.f, e.p))
 }
 
 pub opaque resource type Decoder {
@@ -56,7 +56,7 @@ pub opaque resource type Decoder {
     p: foreign.Ptr[DecoderHandle],
     channels: u64
 } drop(d) {
-    native.decoder_destroy(d.f, d.p)
+    result.unwrap(native.decoder_destroy(d.f, d.p))
 }
 
 /// Deep REDundancy (DRED) decoder: holds the RDO-VAE decoder model that turns a
@@ -65,7 +65,7 @@ pub opaque resource type DredDecoder {
     f: Foreign[Opus],
     p: foreign.Ptr[DredDecoderHandle]
 } drop(d) {
-    native.dred_decoder_destroy(d.f, d.p)
+    result.unwrap(native.dred_decoder_destroy(d.f, d.p))
 }
 
 /// The redundancy parsed from one packet, ready for `decode_dred`.
@@ -73,7 +73,7 @@ pub opaque resource type Dred {
     f: Foreign[Opus],
     p: foreign.Ptr[DredHandle]
 } drop(d) {
-    native.dred_free(d.f, d.p)
+    result.unwrap(native.dred_free(d.f, d.p))
 }
 
 /// What `dred_parse` found in a packet, in samples at 48 kHz: `available` samples
@@ -160,7 +160,8 @@ fn check_decode_buffer_bytes(
     Ok(samples)
 }
 
-fn status(rc: i32) -> Result[(), Error] {
+fn status(outcome: Result[i32, foreign.GuestStop]) -> Result[(), Error] {
+    let rc = result.unwrap(outcome)
     if rc < 0 {
         Error(error_from_code(rc))
     } else {
@@ -168,7 +169,8 @@ fn status(rc: i32) -> Result[(), Error] {
     }
 }
 
-fn count(rc: i32) -> Result[u64, Error] {
+fn count(outcome: Result[i32, foreign.GuestStop]) -> Result[u64, Error] {
+    let rc = result.unwrap(outcome)
     if rc < 0 {
         Error(error_from_code(rc))
     } else {
@@ -190,12 +192,12 @@ fn read_err_code(b: Bytes) -> Error {
 pub fn encoder(f: Foreign[Opus], channels: Channels) -> Result[Encoder, Error] {
     let ch = channel_count(channels)
     let mut err = b"\x00\x00\x00\x00"
-    match native.encoder_create(f, int.narrow(ch), mut err) {
+    match result.unwrap(native.encoder_create(f, int.narrow(ch), mut err)) {
         None => Error(read_err_code(err)),
         Some(p) => match Encoder(f: f, p: p, channels: ch) {
             Ok(take enc) => Ok(take enc),
             Error((_, (grant, handle, _))) => {
-                native.encoder_destroy(grant, handle)
+                result.unwrap(native.encoder_destroy(grant, handle))
                 Error(AllocFail)
             },
         },
@@ -206,12 +208,12 @@ pub fn encoder(f: Foreign[Opus], channels: Channels) -> Result[Encoder, Error] {
 pub fn decoder(f: Foreign[Opus], channels: Channels) -> Result[Decoder, Error] {
     let ch = channel_count(channels)
     let mut err = b"\x00\x00\x00\x00"
-    match native.decoder_create(f, int.narrow(ch), mut err) {
+    match result.unwrap(native.decoder_create(f, int.narrow(ch), mut err)) {
         None => Error(read_err_code(err)),
         Some(p) => match Decoder(f: f, p: p, channels: ch) {
             Ok(take dec) => Ok(take dec),
             Error((_, (grant, handle, _))) => {
-                native.decoder_destroy(grant, handle)
+                result.unwrap(native.decoder_destroy(grant, handle))
                 Error(AllocFail)
             },
         },
@@ -221,13 +223,13 @@ pub fn decoder(f: Foreign[Opus], channels: Channels) -> Result[Decoder, Error] {
 /// Explicitly destroys an encoder handle immediately.
 pub fn destroy_encoder(take enc: Encoder) {
     let Encoder(f: f, p: p, channels: _) = take enc
-    native.encoder_destroy(f, p)
+    result.unwrap(native.encoder_destroy(f, p))
 }
 
 /// Explicitly destroys a decoder handle immediately.
 pub fn destroy_decoder(take dec: Decoder) {
     let Decoder(f: f, p: p, channels: _) = take dec
-    native.decoder_destroy(f, p)
+    result.unwrap(native.decoder_destroy(f, p))
 }
 
 /// Returns the channel count (1 or 2) of an encoder.
@@ -475,12 +477,12 @@ pub fn decoder_reset(mut dec: Decoder) -> Result[(), Error] {
 /// Creates a DRED decoder with the model weights built into the module.
 pub fn dred_decoder(f: Foreign[Opus]) -> Result[DredDecoder, Error] {
     let mut err = b"\x00\x00\x00\x00"
-    match native.dred_decoder_create(f, mut err) {
+    match result.unwrap(native.dred_decoder_create(f, mut err)) {
         None => Error(read_err_code(err)),
         Some(p) => match DredDecoder(f: f, p: p) {
             Ok(take d) => Ok(take d),
             Error((_, (grant, handle))) => {
-                native.dred_decoder_destroy(grant, handle)
+                result.unwrap(native.dred_decoder_destroy(grant, handle))
                 Error(AllocFail)
             },
         },
@@ -490,12 +492,12 @@ pub fn dred_decoder(f: Foreign[Opus]) -> Result[DredDecoder, Error] {
 /// Allocates an empty DRED state for `dred_parse`.
 pub fn dred(f: Foreign[Opus]) -> Result[Dred, Error] {
     let mut err = b"\x00\x00\x00\x00"
-    match native.dred_alloc(f, mut err) {
+    match result.unwrap(native.dred_alloc(f, mut err)) {
         None => Error(read_err_code(err)),
         Some(p) => match Dred(f: f, p: p) {
             Ok(take d) => Ok(take d),
             Error((_, (grant, handle))) => {
-                native.dred_free(grant, handle)
+                result.unwrap(native.dred_free(grant, handle))
                 Error(AllocFail)
             },
         },

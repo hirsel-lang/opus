@@ -1052,12 +1052,12 @@ fn law_decoder_reset_zero_alloc_and_bit_identical(
     let released_refused = match isolate(
         fn() -> i32 {
             let mut err = b"\x00\x00\x00\x00"
-            let Some(p) = native.decoder_create(f, 1, mut err) else {
+            let Some(p) = result.unwrap(native.decoder_create(f, 1, mut err)) else {
                 fail("decoder_create failed")
             }
             let stale = p
-            native.decoder_destroy(f, p)
-            native.decoder_reset(f, stale)
+            result.unwrap(native.decoder_destroy(f, p))
+            result.unwrap(native.decoder_reset(f, stale))
         },
     ) {
         Ok(Error(causes)) => {

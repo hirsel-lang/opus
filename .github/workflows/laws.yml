@@ -23,6 +23,9 @@ jobs:
       paths: |-
         .
         opus_dnn
+      tests: |-
+        . --grant Foreign=hirsel.ai/opus_native@1/opus_native/Opus
+        opus_dnn --grant Foreign=hirsel.ai/opus_dnn@1/opus_dnn/Opus
       checks: |
         hirsel fmt --check --signatures .
         hirsel pack . --frozen -o "$RUNNER_TEMP/opus_native.hpkg"
