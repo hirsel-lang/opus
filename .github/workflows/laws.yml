@@ -28,8 +28,8 @@ jobs:
         opus_dnn --grant Foreign=hirsel.ai/opus_dnn@1/opus_dnn/Opus
       checks: |
         hirsel fmt --check --signatures .
-        hirsel pack . --frozen -o "$RUNNER_TEMP/opus_native.hpkg"
-        hirsel pack opus_dnn --frozen -o "$RUNNER_TEMP/opus_dnn.hpkg"
+        hirsel pack . --frozen -o opus_native.hpkg
+        hirsel pack opus_dnn --frozen -o opus_dnn.hpkg
 
   conformance:
     runs-on: ubuntu-24.04
