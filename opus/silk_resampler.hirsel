@@ -129,7 +129,7 @@ fn resample(
     for i in 0u64 .. 8 {
         r.fir[i] = w.up[2 * f.n + i]
     }
-    for i in 0u64 .. f.subframes * 240 {
+    for i in 0u64 .. f.take {
         let pos = i * (f.khz / 2)
         let j = pos / 12
         let phase = pos % 12

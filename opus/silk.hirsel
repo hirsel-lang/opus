@@ -64,6 +64,7 @@ fn rate() -> Rate noalloc {
 
 type Channel {
     first: bool,
+    loss: Loss,
     gain_index: i64,
     gain: i64,
     nlsf: Inline[i64, 16],
@@ -75,6 +76,7 @@ type Channel {
 fn channel() -> Channel noalloc {
     Channel(
         first: true,
+        loss: loss(),
         gain_index: 10,
         gain: 65536,
         nlsf: [0; 16],
@@ -82,6 +84,16 @@ fn channel() -> Channel noalloc {
         samples: [0; 320],
         rate: rate(),
     )
+}
+
+// A rate change clears filter history but keeps the excitation generator
+// and the comfort-noise sample history across the new filter setup.
+fn change_rate(mut ch: Channel) noalloc {
+    let seed = ch.loss.seed
+    let noise = ch.loss.noise
+    ch = channel()
+    ch.loss.seed = seed
+    ch.loss.noise = noise
 }
 
 pkg opaque type State {
@@ -123,12 +135,13 @@ type Format {
     khz: u64,
     count: u64,
     subframes: u64,
+    take: u64,
     n: u64,
     order: u64
 }
 
 fn format(khz: u64, samples: u64) -> Format noalloc {
-    let subframes = if samples == 480 {
+    let subframes = if samples <= 480 {
         2u64
     } else {
         4u64
@@ -137,6 +150,7 @@ fn format(khz: u64, samples: u64) -> Format noalloc {
         khz: khz,
         count: order.max(1u64, samples / 960),
         subframes: subframes,
+        take: order.min(samples, 960u64),
         n: 5 * khz * subframes,
         order: if khz == 16 {
             16
@@ -220,11 +234,44 @@ fn decode_channel(
     i: u64,
     base: u64,
     resumed: bool,
+    repair: bool,
 ) noalloc {
-    let conditional = i != 0 && !resumed
-    let p = indices(mut e, f, mut info, info.vad & (1u64 << i) != 0, conditional, i == 0)
+    if repair && info.redundancy & (1u64 << i) == 0 {
+        conceal_channel(mut ch, mut w, f, base)
+        return
+    }
+    let conditional = i != 0
+        && (
+            if repair {
+                info.redundancy & (1u64 << (i - 1)) != 0
+            } else {
+                !resumed
+            }
+        )
+    let p = indices(
+        mut e,
+        f,
+        mut info,
+        repair || info.vad & (1u64 << i) != 0,
+        conditional,
+        i == 0 || (repair && !conditional),
+    )
     excitation(mut e, mut w, p, f.n)
     synth(mut ch, mut w, f, p, base, conditional)
+}
+
+pkg fn conceal(
+    mut st: State,
+    mut w: Work,
+    samples: u64,
+    stride: u64,
+    mut output: Inline[f32, 11520],
+    at: u64,
+) noalloc {
+    let mut e = entropy.start(b"")
+    let khz = st.khz
+    let stereo = st.stereo
+    decode(mut e, mut st, mut w, khz, samples, stereo, stride, mut output, at, true, true)
 }
 
 pkg fn decode(
@@ -237,15 +284,21 @@ pkg fn decode(
     stride: u64,
     mut output: Inline[f32, 11520],
     at: u64,
+    repair: bool,
+    lost: bool,
 ) noalloc {
     let f = format(khz, samples)
     let changed = st.khz != khz
     let collapse = !stereo && st.stereo && !changed
     if changed {
-        st.mid = channel()
+        change_rate(mut st.mid)
     }
     if stereo && (!st.stereo || changed) {
-        st.side = channel()
+        if !st.stereo {
+            st.side = channel()
+        } else {
+            change_rate(mut st.side)
+        }
     }
     if stereo && !st.stereo && stride == 2 {
         st.pred = [0; 2]
@@ -257,51 +310,74 @@ pkg fn decode(
     st.stereo = stereo
     let mut mid = flags()
     let mut side = flags()
-    read_vad(mut e, mut mid, f.count)
-    if stereo {
-        read_vad(mut e, mut side, f.count)
+    if !lost {
+        read_vad(mut e, mut mid, f.count)
+        if stereo {
+            read_vad(mut e, mut side, f.count)
+        }
+        read_flags(mut e, mut mid, f.count)
+        read_flags(mut e, mut side, f.count)
     }
-    read_flags(mut e, mut mid, f.count)
-    read_flags(mut e, mut side, f.count)
-    // LBRR precedes the normal frames in the same entropy stream. Walk
-    // its indices and pulses without committing any repair synthesis.
+    if !repair {
+        // LBRR precedes the normal frames in the same entropy stream. Walk
+        // its indices and pulses without committing any repair synthesis.
+        for i in 0u64 .. f.count {
+            let mask = 1u64 << i
+            if mid.redundancy & mask != 0 {
+                if stereo {
+                    let _ = stereo_pred(mut e)
+                    if side.redundancy & mask == 0 {
+                        let _ = symbol(mut e, STEREO_ONLY_CODE_MID_CDF)
+                    }
+                }
+                skip_repair(mut e, mut w, f, mut mid, i)
+            }
+            if side.redundancy & mask != 0 {
+                skip_repair(mut e, mut w, f, mut side, i)
+            }
+        }
+    }
     for i in 0u64 .. f.count {
         let mask = 1u64 << i
-        if mid.redundancy & mask != 0 {
-            if stereo {
-                let _ = stereo_pred(mut e)
-                if side.redundancy & mask == 0 {
-                    let _ = symbol(mut e, STEREO_ONLY_CODE_MID_CDF)
-                }
-            }
-            skip_repair(mut e, mut w, f, mut mid, i)
-        }
-        if side.redundancy & mask != 0 {
-            skip_repair(mut e, mut w, f, mut side, i)
-        }
-    }
-    for i in 0u64 .. f.count {
-        let mut pred: Inline[i64, 2] = [0; 2]
-        let mut only = false
-        if stereo {
+        let mut pred = st.pred
+        let mut only = st.mid_only
+        if stereo && (!repair || mid.redundancy & mask != 0) {
             pred = stereo_pred(mut e)
-            only = side.vad & (1u64 << i) == 0 && symbol(mut e, STEREO_ONLY_CODE_MID_CDF) != 0
+            let flags = if repair {
+                side.redundancy
+            } else {
+                side.vad
+            }
+            only = flags & mask == 0 && symbol(mut e, STEREO_ONLY_CODE_MID_CDF) != 0
         }
-        decode_channel(mut e, mut st.mid, mut w, f, mut mid, i, 0, false)
-        if stereo && !only {
+        decode_channel(mut e, mut st.mid, mut w, f, mut mid, i, 0, false, repair)
+        if stereo
+            && (
+                if repair {
+                    !st.mid_only || side.redundancy & mask != 0
+                } else {
+                    !only
+                }
+            ) {
             if st.mid_only {
                 st.side.samples = [0; 320]
                 st.side.lpc = [0; 16]
                 st.side.first = true
                 st.side.gain_index = 10
+                st.side.loss.voiced = false
             }
-            decode_channel(mut e, mut st.side, mut w, f, mut side, i, 322, st.mid_only)
+            decode_channel(mut e, mut st.side, mut w, f, mut side, i, 322, st.mid_only, repair)
         } else if stereo {
             for j in 0u64 .. f.n {
                 w.pcm[324 + j] = 0
             }
         }
-        st.mid_only = only
+        if lost {
+            st.mid.gain_index = 10
+            st.side.gain_index = 10
+        } else {
+            st.mid_only = stereo && only
+        }
         stereo_mix(mut st, mut w, f.n, pred, stereo && stride == 2)
         let pos = at + i * f.subframes * 240 * stride
         resample(mut st.mid.rate, mut w, f, 0, mut output, pos, stride)
@@ -321,7 +397,7 @@ pkg fn decode(
                     2,
                 )
             } else {
-                for j in 0u64 .. f.subframes * 240 {
+                for j in 0u64 .. f.take {
                     output[pos + 2 * j + 1] = output[pos + 2 * j]
                 }
             }

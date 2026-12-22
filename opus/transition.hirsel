@@ -86,6 +86,7 @@ fn decode_frame(
     data: Bytes,
     stride: u64,
     at: u64,
+    repair: bool,
 ) -> Result[(), Error] noalloc {
     let mode = w.layout.mode
     let config = w.layout.config
@@ -93,7 +94,8 @@ fn decode_frame(
     let samples = w.layout.samples_per_frame
     let length = list.len(data)
     if length <= 1 {
-        return Error(Unsupported(mode))
+        missing(mut d, mut w, samples, stride, at)
+        return Ok(())
     }
     let mut e = entropy.start(data)
     let mut end = length
@@ -114,15 +116,16 @@ fn decode_frame(
             stride,
             mut w.output,
             at,
+            repair,
+            false,
         )
-        // SILK may finish on the range decoder's implicit zero extension
-        // (RFC 6716 section 4.1). Hybrid still needs a valid CELT budget.
-        if entropy.failed(e) || (mode == Hybrid && entropy.tell(e) > length * 8) {
+        if entropy.failed(e) {
             return Error(InvalidPacket)
         }
         // Reserve the direction bit and two bytes for redundant CELT.
         // Hybrid also codes the presence flag and an explicit byte count.
-        if entropy.tell(e) + 17 + 20 * flag(mode == Hybrid) <= length * 8
+        if !repair
+            && entropy.tell(e) + 17 + 20 * flag(mode == Hybrid) <= length * 8
             && (mode == Silk || entropy.bit_logp(mut e, 12)) {
             enter = entropy.bit_logp(mut e, 1)
             let count = if mode == Hybrid {
@@ -131,10 +134,14 @@ fn decode_frame(
                 length - (entropy.tell(e) + 7) / 8
             }
             if count > length || entropy.tell(e) > 8 * (length - count) {
-                return Error(InvalidPacket)
+                // Invalid optional redundancy does not invalidate SILK. Match
+                // Xiph's fallback to high-band PLC without slicing the tail.
+                end = 0
+                enter = false
+            } else {
+                end = length - count
+                entropy.limit(mut e, end)
             }
-            end = length - count
-            entropy.limit(mut e, end)
             if enter {
                 extra_range = side_frame(
                     mut d.celt,
@@ -144,6 +151,26 @@ fn decode_frame(
                     at,
                 )?
             }
+        }
+    }
+    // Without a redundant frame, bridge a SILK/CELT boundary with the
+    // preceding mode's prediction. Preserve already decoded low bands.
+    let bridge = d.ready
+        && end == length
+        && (
+            (mode == Celt && d.previous != Celt && !d.redundant)
+                || (mode != Celt && d.previous == Celt)
+        )
+    let count = order.min(240u64, samples) * stride
+    if bridge {
+        for j in 0u64 .. count {
+            w.extra[j] = w.output[at + j]
+        }
+        missing(mut d, mut w, count / stride, stride, at)
+        for j in 0u64 .. count {
+            let prediction = w.output[at + j]
+            w.output[at + j] = w.extra[j]
+            w.extra[j] = prediction
         }
     }
     if mode != Silk {
@@ -156,7 +183,11 @@ fn decode_frame(
             config & 3
         }
         let mut f = frame_info(lm, 17 * flag(mode == Hybrid), end_band(config), channels, end)
-        celt_frame(mut d.celt, mut w, mut e, mut f, stride, at)?
+        if repair || end == 0 {
+            celt_loss(mut d.celt, mut w, samples, stride, at, true, end_band(config))
+        } else {
+            celt_frame(mut d.celt, mut w, mut e, mut f, stride, at)?
+        }
     } else if d.previous == Hybrid && !(enter && d.redundant) {
         // Fade out the old high bands without disturbing any incoming redundancy.
         let mut silence = entropy.start(b"\xff\xff")
@@ -164,20 +195,72 @@ fn decode_frame(
         f.accumulate = true
         celt_frame(mut d.celt, mut w, mut silence, mut f, stride, at)?
     }
-    if end < length && !enter {
+    if end != 0 && end < length && !enter {
         d.celt = new_celt()
         extra_range = side_frame(mut d.celt, mut w, list.slice(data, end, length), stride, at)?
         fade(mut w, stride, at + (samples - 120) * stride, false)
     }
-    if enter && (d.previous != Silk || d.redundant) {
+    if bridge && samples == 120 {
+        for j in 0u64 .. count {
+            let weight = WINDOW[j / stride] * WINDOW[j / stride]
+            w.output[at + j] = w.extra[j] * (1.0 - weight) + w.output[at + j] * weight
+        }
+    } else if bridge || (enter && (!d.ready || d.previous != Silk || d.redundant)) {
         for j in 0u64 .. 120 * stride {
             w.output[at + j] = w.extra[j]
         }
         fade(mut w, stride, at + 120 * stride, true)
     }
-    d.range = entropy.final_range(e) ^ extra_range
+    d.range = if end == 0 {
+        0
+    } else {
+        entropy.final_range(e) ^ extra_range
+    }
+    d.end = end_band(config)
     d.ready = true
     d.previous = mode
-    d.redundant = end < length && !enter
+    d.redundant = end != 0 && end < length && !enter
     Ok(())
+}
+
+// Advance by whole PLC units. A short SILK unit synthesizes 10 ms into
+// fixed speech scratch, then exposes only the requested prefix.
+fn missing(mut d: Decoder, mut w: Scratch, count: u64, stride: u64, at: u64) noalloc {
+    if count == 0 {
+        return
+    }
+    d.range = 0
+    if !d.ready {
+        for j in at .. at + count * stride {
+            w.output[j] = 0.0
+        }
+        return
+    }
+    let mode = if d.redundant {
+        Celt
+    } else {
+        d.previous
+    }
+    let mut left = count
+    while left > 0 {
+        let n = if left >= 960 {
+            960u64
+        } else if left >= 480 {
+            480u64
+        } else if left >= 240 && mode != Silk {
+            240u64
+        } else {
+            left
+        }
+        let pos = at + (count - left) * stride
+        if mode != Celt {
+            silk.conceal(mut d.speech, mut w.speech, n, stride, mut w.output, pos)
+        }
+        if mode != Silk {
+            celt_loss(mut d.celt, mut w, n, stride, pos, mode == Hybrid, d.end)
+        }
+        left -= n
+    }
+    d.previous = mode
+    d.redundant = false
 }

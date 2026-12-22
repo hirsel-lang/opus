@@ -1,0 +1,216 @@
+// Copyright (c) 2011-2013 Xiph.Org Foundation
+// Written by Gregory Maxwell
+// Copyright (c) 2011 Xiph.Org Foundation (test_opus_common.h)
+// Copyright (c) 2012 Xiph.Org Foundation, written by Jüri Aedla and Ralph Giles (test_opus_padding.c)
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+//
+// - Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//
+// - Redistributions in binary form must reproduce the above copyright
+// notice, this list of conditions and the following disclaimer in the
+// documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+// OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+// PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+// LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+// NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+// Xiph 1.5.2 test_opus_decode.c at the package's 48 kHz rate.
+fn storage() -> List[f32] {
+    let mut pcm: List[f32] = list.new()
+    list.fill(mut pcm, 11521, 0.875)
+    pcm
+}
+
+fn received(mut dec: opus.Decoder, mut w: opus.Scratch, packet: Bytes, mut pcm: List[f32], n: u64) {
+    let decoded = bound bytes 0 {
+        opus.decode(mut dec, mut w, packet, mut pcm)
+    }
+    assert(result.unwrap(decoded) == Ok(n))
+    assert(float.eq(pcm[11520], 0.875))
+}
+
+@test
+fn law_xiph_short_prefixes() {
+    let mut a = opus.decoder(Mono)
+    let mut b = opus.decoder(Stereo)
+    let mut w = opus.scratch()
+    let mut p = opus.packet()
+    let mut pcm = storage()
+    let mut packet = b"\x00\x00\xff"
+    for i in 0u64 .. 64 {
+        let _ = list.set(mut packet, 0, int.narrow(i * 4))
+        let n = result.unwrap(opus.parse(mut p, packet))
+        assert(
+            p.channels
+                == if i % 2 == 0 {
+                    Mono
+                } else {
+                    Stereo
+                },
+        )
+        for j in 0u64 .. 256 {
+            let _ = list.set(mut packet, 1, int.narrow(j))
+            received(mut a, mut w, packet, mut pcm, n)
+            received(mut b, mut w, packet, mut pcm, n)
+            assert(opus.final_range(a) == opus.final_range(b))
+        }
+        for j in 0u64 .. 6 {
+            assert(opus.conceal(mut a, mut w, n, mut pcm) == Ok(n))
+            assert(opus.conceal(mut b, mut w, n, mut pcm) == Ok(n))
+        }
+        if n != 120 {
+            assert(opus.conceal(mut a, mut w, 120, mut pcm) == Ok(120))
+            assert(opus.conceal(mut b, mut w, 120, mut pcm) == Ok(120))
+        }
+        let mut short: List[f32] = list.new()
+        list.fill(mut short, n - 1, 0.5)
+        assert(opus.decode(mut a, mut w, packet, mut short) == Error(BufferTooSmall))
+        assert(float.eq(pcm[11520], 0.875))
+    }
+}
+
+@test
+fn law_xiph_range_sums() {
+    let mut d = opus.decoder(Mono)
+    let mut w = opus.scratch()
+    let mut pcm = storage()
+    let mut packet = b"\x00\x00\x00\xff"
+    // One deterministic choice from each upstream mode set.
+    for i in 0u64 .. 2 {
+        let _ = list.set(
+            mut packet,
+            0,
+            if i == 0 {
+                128u8
+            } else {
+                0u8
+            },
+        )
+        let n = if i == 0 {
+            120u64
+        } else {
+            480u64
+        }
+        let mut sum = 0u64
+        for j in 0u64 .. 65536 {
+            let _ = list.set(mut packet, 1, int.narrow(j >> 8))
+            let _ = list.set(mut packet, 2, int.narrow(j & 255))
+            received(mut d, mut w, packet, mut pcm, n)
+            sum = (sum + opus.final_range(d)) & 4294967295
+        }
+        assert(
+            sum
+                == if i == 0 {
+                    116290185u64
+                } else {
+                    3285687739u64
+                },
+        )
+    }
+}
+
+type Generator {
+    z: u64,
+    w: u64
+}
+
+fn draw(mut r: Generator) -> u8 {
+    r.z = 36969 * (r.z & 65535) + (r.z >> 16)
+    r.w = 18000 * (r.w & 65535) + (r.w >> 16)
+    int.narrow(r.w & 255)
+}
+
+@test
+fn law_xiph_transitions() {
+    let mut d = opus.decoder(Stereo)
+    let mut w = opus.scratch()
+    let mut p = opus.packet()
+    let mut pcm = storage()
+    let mut r = Generator(z: 140441, w: 140441)
+    let mut packet: Bytes = list.new()
+    list.fill(mut packet, 157, 0)
+    let _ = list.set(mut packet, 0, 100)
+    for j in 1u64 .. 157 {
+        let _ = list.set(mut packet, j, draw(mut r))
+    }
+    received(mut d, mut w, packet, mut pcm, 480)
+    // The order-two de Bruijn sequence is formed by concatenating
+    // singletons and ascending pairs, then walking it backwards.
+    let mut modes: Bytes = list.new()
+    for i in 0u64 .. 64 {
+        list.push(mut modes, int.narrow(4 * i))
+        for j in i + 1 .. 64 {
+            list.push(mut modes, int.narrow(4 * i))
+            list.push(mut modes, int.narrow(4 * j))
+        }
+    }
+    assert(list.len(modes) == 4096)
+    for i in 0u64 .. 4097 {
+        let _ = list.set(mut packet, 0, modes[4095 - i % 4096])
+        for j in 1u64 .. 157 {
+            let a = draw(mut r)
+            let _ = list.set(mut packet, j, a | draw(mut r))
+        }
+        let n = result.unwrap(opus.parse(mut p, packet))
+        let mut backup = d
+        assert(opus.recover(mut backup, mut w, packet, n, mut pcm) == Ok(n))
+        backup = d
+        assert(opus.conceal(mut backup, mut w, 5760, mut pcm) == Ok(5760))
+        received(mut d, mut w, packet, mut pcm, n)
+    }
+}
+
+@test
+fn law_xiph_padding_overflow() {
+    let mut packet: Bytes = list.with_capacity(16909318)
+    list.fill(mut packet, 16909318, 255)
+    let _ = list.set(mut packet, 1, 65)
+    let _ = list.set(mut packet, 16909317, 11)
+    let mut w = opus.scratch()
+    let mut d = opus.decoder(Stereo)
+    let mut pcm = storage()
+    assert(opus.decode(mut d, mut w, packet, mut pcm) == Error(InvalidPacket))
+    for sample in pcm {
+        assert(float.eq(sample, 0.875))
+    }
+}
+
+@test
+fn law_xiph_payload_sizes() {
+    // Fixed seed and skip for Xiph's random code-zero length sweep.
+    let mut r = Generator(z: 20261222, w: 20261222)
+    let mut a = opus.decoder(Mono)
+    let mut b = opus.decoder(Stereo)
+    let mut work = opus.scratch()
+    let mut p = opus.packet()
+    let mut pcm = storage()
+    let mut packet: Bytes = list.with_capacity(1276)
+    list.fill(mut packet, 1276, 0)
+    for i in 0u64 .. 64 {
+        let _ = list.set(mut packet, 0, int.narrow(4 * i))
+        let n = result.unwrap(opus.parse(mut p, packet))
+        let mut size = 2u64
+        while size < 1275 {
+            for j in 1u64 .. size + 1 {
+                let _ = list.set(mut packet, j, draw(mut r))
+            }
+            let data = list.slice(packet, 0, size + 1)
+            received(mut a, mut work, data, mut pcm, n)
+            received(mut b, mut work, data, mut pcm, n)
+            assert(opus.final_range(a) == opus.final_range(b))
+            size += 4
+        }
+    }
+}

@@ -1,5 +1,5 @@
 pkg_v1.Workspace(
-    members: ["rfc8251"],
+    members: ["rfc8251", "check", "bench"],
     root_package: Some(Package(
         name: "hirsel.ai/opus",
         version: "0.1.0",
@@ -12,6 +12,7 @@ pkg_v1.Workspace(
             ("packet.hirsel", "opus"),
             ("entropy.hirsel", "entropy"),
             ("silk.hirsel", "silk"),
+            ("silk_loss.hirsel", "silk"),
             ("silk_indices.hirsel", "silk"),
             ("silk_lpc.hirsel", "silk"),
             ("silk_synthesis.hirsel", "silk"),
@@ -24,10 +25,11 @@ pkg_v1.Workspace(
             ("bands.hirsel", "opus"),
             ("synthesis.hirsel", "opus"),
             ("celt.hirsel", "opus"),
+            ("celt_loss.hirsel", "opus"),
         ],
         dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
         tests: Some(Tests(
-            sources: [("laws.hirsel", "laws")],
+            sources: [("laws.hirsel", "laws"), ("xiph_laws.hirsel", "laws")],
             grants: [],
             runs: [],
         )),

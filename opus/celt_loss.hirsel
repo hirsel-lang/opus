@@ -1,0 +1,346 @@
+// Copyright (c) 2007-2008 CSIRO
+// Copyright (c) 2007-2010 Xiph.Org Foundation
+// Copyright (c) 2008 Gregory Maxwell
+// Copyright (c) 2009-2010 Xiph.Org Foundation (celt_lpc.c)
+// Copyright (c) 2007-2009 Xiph.Org Foundation (pitch.c)
+// Written by Jean-Marc Valin and Gregory Maxwell
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+//
+// - Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//
+// - Redistributions in binary form must reproduce the above copyright
+// notice, this list of conditions and the following disclaimer in the
+// documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+// OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+// PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+// LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+// NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+fn prediction(x: Inline[f32, 1920], n: u64) -> Inline[f32, 24] noalloc {
+    let mut ac: Inline[f32, 25] = [0.0; 25]
+    for k in 0u64 .. n + 1 {
+        let mut sum = 0.0f32
+        for j in k .. 1024 {
+            sum += x[j] * x[j - k]
+        }
+        ac[k] = sum - sum * 0.000064 * real(k * k)
+    }
+    ac[0] *= 1.0001
+    let mut error = ac[0]
+    let mut a: Inline[f32, 24] = [0.0; 24]
+    if float.lt(1e-10f32, error) {
+        for k in 0u64 .. n {
+            let mut sum = 0.0f32
+            for j in 0u64 .. k {
+                sum += a[j] * ac[k - j]
+            }
+            let r = -(sum + ac[k + 1]) / error
+            a[k] = r
+            for j in 0u64 .. (k + 1) / 2 {
+                let v = a[j]
+                let other = a[k - 1 - j]
+                a[j] = v + r * other
+                a[k - 1 - j] = other + r * v
+            }
+            error -= r * r * error
+            if !float.lt(0.001 * ac[0], error) {
+                break
+            }
+        }
+    }
+    a
+}
+
+fn past_sample(st: CeltState, c: u64, age: u64) -> f32 noalloc {
+    st.history[2048 * c + (st.cursor + 2048 - age) % 2048]
+}
+
+// Whiten a half-rate downmix. Search at quarter rate, then refine only
+// the two strongest candidates on the half-rate grid.
+fn pitch_lag(st: CeltState, mut s: Spectrum, channels: u64) -> u64 noalloc {
+    for i in 0u64 .. 1024 {
+        let age = 2048 - 2 * i
+        let mut v = 0.0f32
+        for c in 0u64 .. channels {
+            if i > 0 {
+                v += 0.25 * past_sample(st, c, age + 1)
+            }
+            v += 0.25 * past_sample(st, c, age - 1) + 0.5 * past_sample(st, c, age)
+        }
+        s.x[i] = v
+    }
+    let mut a = prediction(s.x, 4)
+    let mut scale = 0.9f32
+    let mut prev = 1.0f32
+    for j in 0u64 .. 5 {
+        let v = a[j] * scale
+        a[j] = v + 0.8 * prev
+        prev = v
+        scale *= 0.9
+    }
+    for j in 0u64 .. 1024 {
+        let mut v = s.x[j]
+        for k in 0u64 .. order.min(j, 5u64) {
+            v += a[k] * s.x[j - 1 - k]
+        }
+        s.fold[j] = v
+    }
+    let mut coarse: Inline[u64, 2] = [0, 1]
+    for pass in 0u64 .. 2 {
+        let step = 2 - pass
+        let mut best: Inline[u64, 2] = [0, 1]
+        let mut scores: Inline[f32, 2] = [-1.0, -1.0]
+        for i in 0u64 .. 310 / step {
+            s.x[i] = 0.0
+            if pass == 1
+                && int.abs(signed(i) - 2 * signed(coarse[0])) > 2
+                && int.abs(signed(i) - 2 * signed(coarse[1])) > 2 {
+                continue
+            }
+            let mut dot = 0.0f32
+            let mut energy = 1.0f32
+            for j in 0u64 .. 664 / step {
+                let v = s.fold[step * (i + j)]
+                energy += v * v
+                dot += v * s.fold[360 + step * j]
+            }
+            s.x[i] = std.float.max_f32(-1.0, dot)
+            if float.lt(0.0, dot) {
+                let norm = dot * 1e-12
+                let score = norm * norm / energy
+                if float.lt(scores[0], score) {
+                    scores[1] = scores[0]
+                    best[1] = best[0]
+                    scores[0] = score
+                    best[0] = i
+                } else if float.lt(scores[1], score) {
+                    scores[1] = score
+                    best[1] = i
+                }
+            }
+        }
+        coarse = best
+    }
+    let i = coarse[0]
+    let lag = 720 - 2 * i
+    if i > 0 && i < 309 {
+        let left = s.x[i - 1]
+        let right = s.x[i + 1]
+        if float.lt(0.7 * (s.x[i] - left), right - left) {
+            return lag + 1
+        }
+        if float.lt(0.7 * (s.x[i] - right), left - right) {
+            return lag - 1
+        }
+    }
+    lag
+}
+
+fn periodic(
+    mut st: CeltState,
+    mut s: Spectrum,
+    c: u64,
+    n: u64,
+    stride: u64,
+    at: u64,
+    mut output: Inline[f32, 11520],
+) noalloc {
+    let lag = st.lag
+    if st.loss == 0 {
+        for i in 0u64 .. 1024 {
+            let v = past_sample(st, c, 1024 - i)
+            s.x[i] = if i < 120 {
+                v * WINDOW[i]
+            } else if i >= 904 {
+                v * WINDOW[1023 - i]
+            } else {
+                v
+            }
+        }
+        let a = prediction(s.x, 24)
+        for k in 0u64 .. 24 {
+            st.lpc[24 * c + k] = a[k]
+        }
+    }
+    let len = order.min(1024u64, 2 * lag)
+    let mut first = 1.0f32
+    let mut second = 1.0f32
+    for j in 0u64 .. len {
+        let mut x = past_sample(st, c, len - j)
+        for k in 0u64 .. 24 {
+            x += st.lpc[24 * c + k] * past_sample(st, c, len - j + k + 1)
+        }
+        s.fold[j] = x
+        if j < len / 2 {
+            first += x * x
+        } else {
+            second += x * x
+        }
+    }
+    let decay = float.sqrt(std.float.min_f32(first, second) / first)
+    let mut amp = if st.loss == 0 {
+        decay
+    } else {
+        0.8 * decay
+    }
+    let mut original = 0.0f32
+    let mut generated = 0.0f32
+    for i in 0u64 .. n + 120 {
+        let j = i % lag
+        if j == 0 && i != 0 {
+            amp *= decay
+        }
+        let source = past_sample(st, c, lag - j)
+        original += source * source
+        let mut v = amp * s.fold[len - lag + j]
+        for k in 0u64 .. 24 {
+            let prev = if i > k {
+                s.x[i - k - 1]
+            } else {
+                past_sample(st, c, k + 1 - i)
+            }
+            v -= st.lpc[24 * c + k] * prev
+        }
+        s.x[i] = v
+        generated += v * v
+    }
+    if !float.lt(0.2 * generated, original) {
+        for i in 0u64 .. n + 120 {
+            s.x[i] = 0.0
+        }
+    } else if float.lt(original, generated) {
+        let gain = float.sqrt((original + 1.0) / (generated + 1.0))
+        for i in 0u64 .. n + 120 {
+            s.x[i] *= if i < 120 {
+                1.0 - WINDOW[i] * (1.0 - gain)
+            } else {
+                gain
+            }
+        }
+    }
+    for i in 0u64 .. n {
+        let v = s.x[i]
+        st.history[c * 2048 + (st.cursor + i) % 2048] = v
+        let value = v + st.memory[c]
+        st.memory[c] = value * 0.850006103515625
+        output[at + i * stride + c] = value / 32768.0
+    }
+    // Remove the postfilter before folding the extrapolated tail into
+    // the next inverse transform. Preserve the actual history for a burst.
+    for i in 0u64 .. 120 {
+        let p = (st.cursor + n + i) % 2048
+        s.fold[i] = st.history[c * 2048 + p]
+        st.history[c * 2048 + p] = s.x[n + i]
+        s.x[i] = s.x[n + i] - comb(st, c, p, st.current)
+    }
+    for i in 0u64 .. 120 {
+        st.history[c * 2048 + (st.cursor + n + i) % 2048] = s.fold[i]
+    }
+    for i in 0u64 .. 60 {
+        st.overlap[c * 60 + i] = WINDOW[i] * s.x[119 - i] + WINDOW[119 - i] * s.x[i]
+    }
+}
+
+fn celt_loss(
+    mut st: CeltState,
+    mut w: Scratch,
+    n: u64,
+    stride: u64,
+    at: u64,
+    hybrid: bool,
+    end: u64,
+) noalloc {
+    let m = n / 120
+    if hybrid || st.loss >= 40 || st.noise {
+        let start = 17 * flag(hybrid)
+        let lm = if m == 8 {
+            3u64
+        } else if m == 4 {
+            2u64
+        } else {
+            m - 1
+        }
+        let mut f = frame_info(
+            lm,
+            start,
+            end,
+            if stride == 2 {
+                Stereo
+            } else {
+                Mono
+            },
+            0,
+        )
+        f.lost = true
+        let decay = if st.loss == 0 {
+            1.5f32
+        } else {
+            0.5f32
+        }
+        for c in 0u64 .. stride {
+            for i in start .. end {
+                let j = 21 * c + i
+                st.energy[j] = std.float.max_f32(st.background[j], st.energy[j] - decay)
+                let pos = 960 * c + EDGE[i] * m
+                let len = width(i) * m
+                for k in pos .. pos + len {
+                    st.seed = random(st.seed)
+                    let v: i32 = int.truncate(st.seed)
+                    w.spec.x[k] = float.from_int(v >> 20)
+                }
+                normalize(mut w.spec, pos, len, 1.0)
+            }
+        }
+        synthesis(mut st, mut w.spec, mut w.transform, f, stride, at, mut w.output)
+        st.noise = true
+    } else {
+        if st.loss == 0 {
+            st.lag = pitch_lag(st, mut w.spec, stride)
+        }
+        for c in 0u64 .. stride {
+            periodic(mut st, mut w.spec, c, n, stride, at, mut w.output)
+        }
+        st.cursor = (st.cursor + n) % 2048
+    }
+    st.loss = order.min(10000u64, st.loss + m)
+}
+
+fn damp_after_loss(mut st: CeltState, f: Frame) noalloc {
+    let missing = real(order.min(10u64, st.loss >> f.lm))
+    let safety = if f.lm == 0 {
+        1.5f32
+    } else if f.lm == 1 {
+        0.5f32
+    } else {
+        0.0f32
+    }
+    for c in 0u64 .. 2 {
+        for i in f.start .. f.end {
+            let j = 21 * c + i
+            let e = st.energy[j]
+            let a = st.prev[j]
+            let b = st.older[j]
+            let slope = std.float.max_f32(a - e, 0.5 * (b - e))
+            st.energy[j] = (
+                if float.lt(0.0, slope) {
+                    std.float.max_f32(-20.0, e - (1.0 + missing) * slope)
+                } else {
+                    std.float.min_f32(a, b)
+                }
+            ) -
+                safety
+        }
+    }
+}

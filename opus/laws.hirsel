@@ -82,18 +82,31 @@ fn law_decode_refusal() {
     let mut work = opus.scratch()
     let mut pcm: List[f32] = list.new()
     list.fill(mut pcm, 1920, 0.25)
-    assert(opus.decode(mut d, mut work, b"\x08", mut pcm) == Error(Unsupported(Silk)))
-    assert(opus.decode(mut d, mut work, b"\x68x", mut pcm) == Error(Unsupported(Hybrid)))
-    assert(opus.decode(mut d, mut work, b"\x98x", mut pcm) == Error(Unsupported(Celt)))
     assert(opus.decode(mut d, mut work, b"", mut pcm) == Error(InvalidPacket))
     assert(opus.decode(mut d, mut work, b"\x10", mut pcm) == Error(BufferTooSmall))
-    assert(opus.recover(mut d, mut work, b"\x08", 960, mut pcm) == Error(Unsupported(Silk)))
-    opus.reset(mut d)
+    assert(opus.recover(mut d, mut work, b"\x03", 960, mut pcm) == Error(InvalidPacket))
     assert(opus.conceal(mut d, mut work, 961, mut pcm) == Error(BadDuration))
-    assert(opus.conceal(mut d, mut work, 960, mut pcm) == Error(NoHistory))
     for sample in pcm {
         assert(float.eq(sample, 0.25))
     }
+}
+
+@test
+fn law_dtx_startup() {
+    let mut d = opus.decoder(Stereo)
+    let mut work = opus.scratch()
+    let mut pcm: List[f32] = list.new()
+    list.fill(mut pcm, 1921, 0.25)
+    assert(opus.decode(mut d, mut work, b"\x08", mut pcm) == Ok(960))
+    assert(opus.decode(mut d, mut work, b"\x68x", mut pcm) == Ok(960))
+    assert(opus.decode(mut d, mut work, b"\x98x", mut pcm) == Ok(960))
+    assert(opus.recover(mut d, mut work, b"\x08", 960, mut pcm) == Ok(960))
+    assert(opus.conceal(mut d, mut work, 960, mut pcm) == Ok(960))
+    for j in 0u64 .. 1920 {
+        assert(float.eq(pcm[j], 0.0))
+    }
+    assert(float.eq(pcm[1920], 0.25))
+    assert(opus.final_range(d) == 0)
 }
 
 @test
@@ -179,7 +192,7 @@ fn law_celt_synthesis() {
                 assert(float.lt(float.abs(v - reference), 0.00002))
             }
             assert(float.eq(pcm[240 * channels], 0.5))
-            assert(opus.conceal(mut d, mut work, 120, mut pcm) == Error(Unsupported(Celt)))
+            assert(opus.conceal(mut d, mut work, 120, mut pcm) == Ok(120))
             opus.reset(mut d)
             assert(opus.final_range(d) == 0)
         }
@@ -187,7 +200,7 @@ fn law_celt_synthesis() {
 }
 
 @test
-fn law_celt_atomic_refusal() {
+fn law_celt_trailing_dtx() {
     let mut d = opus.decoder(Mono)
     let mut work = opus.scratch()
     let mut pcm: List[f32] = list.new()
@@ -196,11 +209,9 @@ fn law_celt_atomic_refusal() {
     let mut short: Bytes = list.new()
     list.append(mut short, b"\xe6\x1d")
     list.append(mut short, list.slice(packet, 1, 30))
-    assert(opus.decode(mut d, mut work, short, mut pcm) == Error(Unsupported(Celt)))
+    assert(opus.decode(mut d, mut work, short, mut pcm) == Ok(240))
     assert(opus.final_range(d) == 0)
-    for v in pcm {
-        assert(float.eq(v, 0.125))
-    }
+    opus.reset(mut d)
     assert(opus.decode(mut d, mut work, packet, mut pcm) == Ok(240))
     assert(float.lt(float.abs(pcm[222] + 0.395329624), 0.00002))
 }
@@ -331,13 +342,12 @@ fn check_speech(packet: Bytes, stride: u64, expected: u64, reference: Inline[f32
     let mut work = opus.scratch()
     let mut pcm: List[f32] = list.new()
     list.fill(mut pcm, 1920 * stride + 1, 0.5)
-    let mut p = opus.packet()
-    assert(opus.parse(mut p, packet) == Ok(960))
     let mut short: Bytes = list.new()
-    list.push(mut short, (packet[0] & 252) | 2)
-    let size: u8 = int.narrow(p.lengths[0])
-    list.push(mut short, size)
-    list.append(mut short, list.slice(packet, p.payload, p.payload + p.lengths[0]))
+    if stride == 2 {
+        list.append(mut short, b"\x7f\x83\x63\x7f")
+        list.append(mut short, list.slice(packet, 1, 100))
+    }
+    list.append(mut short, b"\x00\x00")
     for pass in 0u64 .. 2 {
         for k in 0u64 .. 2 {
             let decoded = bound bytes 0 {
@@ -350,12 +360,14 @@ fn check_speech(packet: Bytes, stride: u64, expected: u64, reference: Inline[f32
                 assert(float.lt(float.abs(v - reference[8 * k + i]), 0.000002))
             }
             assert(float.eq(pcm[960 * stride], 0.5))
-            // A legal first frame followed by a missing second frame must
+            // A truncated multi-frame packet with a legal first frame must
             // commit neither samples nor state before the next decode.
             for j in 0u64 .. 960 * stride {
                 let _ = list.set(mut pcm, j, 0.5)
             }
-            assert(opus.decode(mut d, mut work, short, mut pcm) == Error(Unsupported(p.mode)))
+            if stride == 2 {
+                assert(opus.decode(mut d, mut work, short, mut pcm) == Error(InvalidPacket))
+            }
             assert(opus.final_range(d) == expected)
             for v in pcm {
                 assert(float.eq(v, 0.5))
@@ -481,4 +493,157 @@ fn law_redundant_tail() {
         assert(entropy.bit_logp(mut a, 1) == entropy.bit_logp(mut b, 1))
     }
     assert(entropy.final_range(a) == entropy.final_range(b))
+}
+
+// Xiph 1.5.2 VoIP CBR 24 kbit/s, 30% expected loss, wideband mono,
+// second packet of PCM16 10000*sin(.047*t)+3000*cos(.011*t). Xiph's
+// opus_packet_has_lbrr reports one. Recover, play, lose, then play again.
+@test
+fn law_repair_and_restart() {
+    let packet =
+        b"\x4b\x41\x03\xc4\x7a\x0b\x55\x28\xbd\x4a\x49\x0e\x62\xb2\x18\x3f\xeb\xcc\xb9\xa1\x18\xa1\x94\x20\x6b\x69\xd1\xbb\xea\xb0\xec\xdc\x52\xb2\xef\x0f\xa8\x25\x71\x08\x0a\x57\x5d\x63\x77\x9e\x8a\xc4\xa7\xbf\x7d\x9d\xdf\xcc\x9e\x6f\x42\x00\x00\x00"
+    let ranges: Inline[u64, 4] = [1413423104, 11494411, 0, 11494411]
+    let expected: Inline[
+        f32,
+        32,
+    ] = [
+        0.0108337402,
+        0.0028381348,
+        0.1535949707,
+        0.1735839844,
+        0.2230224609,
+        0.2140808105,
+        0.0355224609,
+        -0.2261962891,
+        -0.1978149414,
+        -0.2005920410,
+        -0.1798400879,
+        -0.1004028320,
+        -0.0206604004,
+        0.0190429688,
+        0.0486450195,
+        0.0607604980,
+        0.0548706055,
+        0.0297241211,
+        -0.0016784668,
+        -0.0274963379,
+        -0.0355224609,
+        -0.0275268555,
+        -0.0078125000,
+        0.0109558105,
+        0.0281982422,
+        0.0194091797,
+        -0.0084838867,
+        -0.0234069824,
+        -0.0257263184,
+        -0.0156250000,
+        -0.0027465820,
+        0.0083007812,
+    ]
+    let mut d = opus.decoder(Mono)
+    let mut work = opus.scratch()
+    let mut pcm = storage()
+    for step in 0u64 .. 4 {
+        let v = bound bytes 0 {
+            if step == 0 {
+                opus.recover(mut d, mut work, packet, 960, mut pcm)
+            } else if step == 2 {
+                opus.conceal(mut d, mut work, 960, mut pcm)
+            } else {
+                opus.decode(mut d, mut work, packet, mut pcm)
+            }
+        }
+        assert(result.unwrap(v) == Ok(960))
+        assert(opus.final_range(d) == ranges[step])
+        for j in 0u64 .. 8 {
+            assert(float.lt(float.abs(pcm[125 + j * 119] - expected[step * 8 + j]), 0.000001))
+        }
+        assert(float.eq(pcm[960], 0.875))
+    }
+    opus.reset(mut d)
+    assert(opus.recover(mut d, mut work, packet, 1920, mut pcm) == Ok(1920))
+    for j in 0u64 .. 960 {
+        assert(float.eq(pcm[j], 0.0))
+    }
+    for j in 0u64 .. 8 {
+        assert(float.lt(float.abs(pcm[1085 + j * 119] - expected[j]), 0.000001))
+    }
+}
+
+fn advance(mut seed: u64) -> u64 noalloc {
+    seed = (1664525 * seed + 1013904223) & 4294967295
+    seed
+}
+
+// Independent Xiph 1.5.2 opus_decode_float oracle. The checksum covers
+// acceptance (zero length on refusal), duration and range, in case order.
+@test
+fn law_corrupt_corpus() {
+    let mut work = opus.scratch()
+    let mut pcm = storage()
+    let mut seed = 20261222u64
+    let mut checksum = 0u64
+    let mut accepted = 0u64
+    let mut packet: Bytes = list.with_capacity(1276)
+    list.fill(mut packet, 1276, 0)
+    for i in 0u64 .. 10000 {
+        let mut d = opus.decoder(
+            if i % 2 == 0 {
+                Mono
+            } else {
+                Stereo
+            },
+        )
+        let mut n = 1 + (advance(mut seed) >> 16) % 192
+        if i < 1024 {
+            n = i / 256 + 1
+        } else if i % 71 == 0 {
+            n = 1276
+        }
+        for j in 0u64 .. n {
+            let _ = list.set(mut packet, j, int.narrow(advance(mut seed) >> 24))
+        }
+        if i < 1024 {
+            let _ = list.set(mut packet, 0, int.narrow(i & 255))
+        } else if i % 4 < 2 {
+            let toc = packet[0] & 252
+            let _ = list.set(mut packet, 0, toc)
+            if i % 4 == 1 {
+                for j in 1u64 .. n {
+                    let _ = list.set(
+                        mut packet,
+                        j,
+                        if i % 8 == 1 {
+                            0u8
+                        } else {
+                            255u8
+                        },
+                    )
+                }
+            }
+        }
+        let _ = list.set(mut pcm, 0, 0.875)
+        let decoded = bound bytes 0 {
+            opus.decode(mut d, mut work, list.slice(packet, 0, n), mut pcm)
+        }
+        let frames = match result.unwrap(decoded) {
+            Ok(count) => {
+                assert(count > 0 && count <= 5760)
+                for j in 0u64 .. count * (1 + i % 2) {
+                    assert(float.to_bits32(pcm[j]) & 2139095040 != 2139095040)
+                }
+                accepted += 1
+                count
+            },
+            Error(InvalidPacket) => {
+                assert(float.eq(pcm[0], 0.875))
+                0u64
+            },
+            _ => fail("unexpected result on corrupt corpus"),
+        }
+        assert(float.eq(pcm[11520], 0.875))
+        checksum = (checksum * 65599 + frames) & 4294967295
+        checksum = (checksum * 65599 + opus.final_range(d)) & 4294967295
+    }
+    assert(accepted == 7070 && checksum == 3640008791)
 }

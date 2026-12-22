@@ -206,7 +206,7 @@ fn inverse_gain(x: i64, q: i64) -> i64 noalloc {
     shift32(inv * 65536 + ((err * inv) >> 16), 61 - h - q)
 }
 
-fn stable_lpc(a: Inline[i64, 16], n: u64) -> bool noalloc {
+fn prediction_gain(a: Inline[i64, 16], n: u64) -> i64 noalloc {
     let mut t: Inline[i64, 16] = [0; 16]
     let mut dc = 0i64
     for i in 0u64 .. n {
@@ -214,19 +214,19 @@ fn stable_lpc(a: Inline[i64, 16], n: u64) -> bool noalloc {
         t[i] = a[i] * 4096
     }
     if dc >= 4096 {
-        return false
+        return 0
     }
     let mut gain = 1073741824i64
     for j in 0u64 .. n {
         let k = n - 1 - j
         if int.abs(t[k]) > 16773022 {
-            return false
+            return 0
         }
         let rc = -128 * t[k]
         let mult = 1073741824 - ((rc * rc) >> 32)
         gain = ((gain * mult) >> 32) * 4
         if gain < 107374 {
-            return false
+            return 0
         }
         let bits = 31 - headroom(mult)
         let inv = inverse_gain(mult, bits + 30)
@@ -236,13 +236,13 @@ fn stable_lpc(a: Inline[i64, 16], n: u64) -> bool noalloc {
             let next = round_shift(sat32(x - round_shift(y * rc, 31)) * inv, bits)
             let other = round_shift(sat32(y - round_shift(x * rc, 31)) * inv, bits)
             if next != sat32(next) || other != sat32(other) {
-                return false
+                return 0
             }
             t[i] = next
             t[k - 1 - i] = other
         }
     }
-    true
+    gain
 }
 
 fn lpc(x: Inline[i64, 16], n: u64) -> Inline[i64, 16] noalloc {
@@ -289,7 +289,7 @@ fn lpc(x: Inline[i64, 16], n: u64) -> Inline[i64, 16] noalloc {
         result[i] = sat16(round_shift(a[i], 5))
     }
     for k in 0i64 .. 16 {
-        if stable_lpc(result, n) {
+        if prediction_gain(result, n) > 0 {
             break
         }
         expand(mut a, n, 65536 - (2i64 << k))

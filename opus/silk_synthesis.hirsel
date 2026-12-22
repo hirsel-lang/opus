@@ -111,7 +111,7 @@ fn synth(
 ) noalloc {
     // Excitation and LPC state are Q14, pitch memory Q15, gains Q16.
     unpack_excitation(mut w, p, f.n)
-    let last = lpc(p.nlsf, f.order)
+    let mut last = lpc(p.nlsf, f.order)
     let interp = !ch.first && p.interp < 4
     let mut a = last
     if interp {
@@ -121,6 +121,11 @@ fn synth(
         }
         a = lpc(first, f.order)
     }
+    if ch.loss.missing {
+        chirp(mut a, f.order, 63570)
+        chirp(mut last, f.order, 63570)
+    }
+    let mut gains: Inline[i64, 4] = [0; 4]
     ch.nlsf = p.nlsf
     ch.first = false
     let len = f.khz * 5
@@ -131,20 +136,26 @@ fn synth(
             a = last
         }
         let start = k * len
-        let lag = p.lag[k]
+        let bridge = ch.loss.missing && ch.loss.voiced && p.kind != 2 && k < 2
+        let lag = if bridge {
+            ui(round_shift(ch.loss.pitch, 8))
+        } else {
+            p.lag[k]
+        }
         let g = gain(mut ch, p.gains[k], k == 0 && !conditional)
         let adj = if ch.gain == g {
             65536i64
         } else {
             ratio(ch.gain, g)
         }
+        gains[k] = g
         ch.gain = g
         if adj != 65536 {
             for j in 0u64 .. 16 {
                 lpc_mem[j] = wrap((adj * lpc_mem[j]) >> 16)
             }
         }
-        if p.kind == 2 {
+        if p.kind == 2 || bridge {
             if k == 0 || (k == 2 && interp) {
                 let mut inv = inverse_gain(g, 47)
                 if k == 0 {
@@ -159,10 +170,19 @@ fn synth(
         }
         for j in start .. start + len {
             let mut residual = w.excitation[j]
-            if p.kind == 2 {
+            if p.kind == 2 || bridge {
                 let mut long = 2i64
                 for tap in 0u64 .. 5 {
-                    long += (w.pitch[mem + j - lag + 2 - tap] * p.taps[5 * k + tap]) >> 16
+                    let coeff = if bridge {
+                        if tap == 2 {
+                            4096i64
+                        } else {
+                            0i64
+                        }
+                    } else {
+                        p.taps[5 * k + tap]
+                    }
+                    long += (w.pitch[mem + j - lag + 2 - tap] * coeff) >> 16
                 }
                 residual = wrap(residual + long * 2)
                 w.pitch[mem + j] = wrap(2 * residual)
@@ -179,10 +199,15 @@ fn synth(
     for j in 0u64 .. 16 {
         ch.lpc[j] = lpc_mem[(j + f.n) % 16]
     }
-    for j in 0u64 .. mem - f.n {
-        ch.samples[j] = ch.samples[j + f.n]
+    save_history(mut ch, w, base, mem, f.n)
+    remember(mut ch.loss, mut w, p, f, base, last, gains)
+}
+
+fn save_history(mut ch: Channel, w: Work, base: u64, mem: u64, n: u64) noalloc {
+    for j in 0u64 .. mem - n {
+        ch.samples[j] = ch.samples[j + n]
     }
-    for j in 0u64 .. f.n {
-        ch.samples[mem - f.n + j] = w.pcm[base + 2 + j]
+    for j in 0u64 .. n {
+        ch.samples[mem - n + j] = w.pcm[base + 2 + j]
     }
 }

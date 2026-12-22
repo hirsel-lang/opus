@@ -172,12 +172,12 @@ fn comb(st: CeltState, c: u64, pos: u64, filter: Filter) -> f32 noalloc {
     if float.eq(filter.gain, 0.0) {
         return 0.0
     }
-    let p = pos + 1024 - filter.period
-    let base = c * 1024
+    let p = pos + 2048 - filter.period
+    let base = c * 2048
     let g = filter.taps * 3
-    let a = st.history[base + p % 1024]
-    let b = st.history[base + (p - 1) % 1024] + st.history[base + (p + 1) % 1024]
-    let d = st.history[base + (p - 2) % 1024] + st.history[base + (p + 2) % 1024]
+    let a = st.history[base + p % 2048]
+    let b = st.history[base + (p - 1) % 2048] + st.history[base + (p + 1) % 2048]
+    let d = st.history[base + (p - 2) % 2048] + st.history[base + (p + 2) % 2048]
     filter.gain * (a * TAPS[g] + b * TAPS[g + 1] + d * TAPS[g + 2])
 }
 
@@ -192,18 +192,20 @@ fn filter_samples(
 ) noalloc {
     let mut mem = st.memory[c]
     for i in 0u64 .. 120 * f.m {
-        let p = (st.cursor + i) % 1024
+        let p = (st.cursor + i) % 2048
         let mut sample = t.time[i]
-        if i < 120 {
-            let w = WINDOW[i] * WINDOW[i]
-            sample += (1.0 - w) * comb(st, c, p, st.last) + w * comb(st, c, p, st.current)
-        } else if i < 240 {
-            let w = WINDOW[i - 120] * WINDOW[i - 120]
-            sample += (1.0 - w) * comb(st, c, p, st.current) + w * comb(st, c, p, f.post)
-        } else {
-            sample += comb(st, c, p, f.post)
+        if !f.lost {
+            if i < 120 {
+                let w = WINDOW[i] * WINDOW[i]
+                sample += (1.0 - w) * comb(st, c, p, st.last) + w * comb(st, c, p, st.current)
+            } else if i < 240 {
+                let w = WINDOW[i - 120] * WINDOW[i - 120]
+                sample += (1.0 - w) * comb(st, c, p, st.current) + w * comb(st, c, p, f.post)
+            } else {
+                sample += comb(st, c, p, f.post)
+            }
         }
-        st.history[c * 1024 + p] = sample
+        st.history[c * 2048 + p] = sample
         let value = sample + mem
         mem = value * 0.850006103515625
         let pos = at + i * channels + c
@@ -270,7 +272,10 @@ fn synthesis(
         }
         filter_samples(mut st, t, f, c, channels, at, mut output)
     }
-    st.cursor = (st.cursor + n) % 1024
+    st.cursor = (st.cursor + n) % 2048
+    if f.lost {
+        return
+    }
     st.last = if f.lm == 0 {
         st.current
     } else {

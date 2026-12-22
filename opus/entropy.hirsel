@@ -201,8 +201,7 @@ pkg fn uniform(mut d: Decoder, total: u64) -> u64 noalloc {
 }
 
 pkg fn exhaust(mut d: Decoder, budget: u64) noalloc {
-    let used = tell(d)
-    if used < budget {
-        d.total_bits += budget - used
-    }
+    // A hybrid SILK layer may finish on the implicit zero extension.
+    // CELT then sees a silent frame with exactly zero bits left.
+    d.total_bits = budget + ilog(d.width)
 }

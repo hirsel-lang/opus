@@ -19,8 +19,8 @@ because both modules are `Contained`, consumers bind them with `authority: []`
 and need no CLI `--grant Foreign=...`.
 
 The separate [native Hirsel package](opus/README.md) decodes mono and stereo
-SILK, hybrid and CELT packets at 48 kHz. Loss recovery is pending. Keep
-using the contained packages for live traffic.
+SILK, hybrid and CELT packets at 48 kHz. It supports DTX, concealment and
+in-band FEC. Keep using the contained packages for live traffic.
 
 ## Rebuild
 

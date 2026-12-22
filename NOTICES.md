@@ -51,3 +51,13 @@ decoding, NLSF and LPC conversion, stereo prediction and resampler under
 [Hybrid decoding and transitions](opus/transition.hirsel) adapt
 `src/opus_decoder.c` by Jean-Marc Valin and Koen Vos, copyright 2010
 Xiph.Org Foundation and Skype Limited, with its two-clause notice.
+
+[Speech loss recovery](opus/silk_loss.hirsel) adapts `silk/PLC.c`,
+`silk/PLC.h`, `silk/CNG.c`, `silk/sum_sqr_shift.c` and `silk/Inlines.h`
+from the same revision, copyright 2006–2011 Skype Limited.
+[CELT loss recovery](opus/celt_loss.hirsel) adapts `celt/celt_decoder.c`,
+`celt/celt_lpc.c` and `celt/pitch.c`, copyright CSIRO, Xiph.Org Foundation
+and Gregory Maxwell. The [decoder laws](opus/xiph_laws.hirsel) adapt
+`tests/test_opus_decode.c`, `tests/test_opus_common.h` and
+`tests/test_opus_padding.c` by Gregory Maxwell, Jüri Aedla and Ralph Giles,
+copyright 2011–2013 Xiph.Org Foundation. Each file retains its BSD notice.

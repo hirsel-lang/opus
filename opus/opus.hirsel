@@ -7,6 +7,7 @@ pub opaque type Decoder {
     previous: Mode,
     ready: bool,
     redundant: bool,
+    end: u64,
     range: u64
 }
 
@@ -27,6 +28,7 @@ pub fn decoder(channels: Channels) -> Decoder noalloc {
         previous: Silk,
         ready: false,
         redundant: false,
+        end: 21,
         range: 0,
     )
 }
@@ -66,7 +68,7 @@ pub fn final_range(d: Decoder) -> u64 noalloc {
     d.range
 }
 
-/// Decode a packet. Silence requiring concealment is still unsupported.
+/// Decode a packet. A zero- or one-byte frame signals DTX.
 /// PCM is interleaved. The return value counts frames per channel.
 pub fn decode(
     mut d: Decoder,
@@ -82,7 +84,7 @@ pub fn decode(
     let mut offset = 0u64
     for i in 0u64 .. work.layout.count {
         let end = at + work.layout.lengths[i]
-        decode_frame(mut state, mut work, list.slice(data, at, end), stride, offset)?
+        decode_frame(mut state, mut work, list.slice(data, at, end), stride, offset, false)?
         at = end
         offset += stride * work.layout.samples_per_frame
     }
@@ -101,14 +103,16 @@ pub fn conceal(
     mut pcm: List[f32],
 ) -> Result[u64, Error] noalloc {
     capacity(d, samples, pcm)?
-    if !d.ready {
-        Error(NoHistory)
-    } else {
-        Error(Unsupported(d.previous))
+    let stride = 1 + flag(d.channels == Stereo)
+    missing(mut d, mut work, samples, stride, 0)
+    for j in 0u64 .. samples * stride {
+        let _ = list.set(mut pcm, j, work.output[j])
     }
+    Ok(samples)
 }
 
-/// Recover the missing audio preceding the supplied packet.
+/// Recover the missing audio preceding the supplied packet. Missing repair
+/// data falls back to PLC. Decode the supplied packet normally afterwards.
 pub fn recover(
     mut d: Decoder,
     mut work: Scratch,
@@ -118,5 +122,27 @@ pub fn recover(
 ) -> Result[u64, Error] noalloc {
     let _ = parse(mut work.layout, data)?
     capacity(d, samples, pcm)?
-    Error(Unsupported(work.layout.mode))
+    let mut state = d
+    let stride = 1 + flag(d.channels == Stereo)
+    let n = work.layout.samples_per_frame
+    if samples < n || work.layout.mode == Celt || (d.ready && d.previous == Celt) {
+        missing(mut state, mut work, samples, stride, 0)
+    } else {
+        missing(mut state, mut work, samples - n, stride, 0)
+        let at = work.layout.payload
+        let end = at + work.layout.lengths[0]
+        decode_frame(
+            mut state,
+            mut work,
+            list.slice(data, at, end),
+            stride,
+            (samples - n) * stride,
+            true,
+        )?
+    }
+    d = state
+    for j in 0u64 .. samples * stride {
+        let _ = list.set(mut pcm, j, work.output[j])
+    }
+    Ok(samples)
 }

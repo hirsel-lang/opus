@@ -1,0 +1,27 @@
+pub fn main(out: Stdout) -> Result[(), String] waits {
+    let data = packets.fixture()
+    assert(list.len(data) == 640)
+    let mut d = opus.decoder(Mono)
+    let mut work = opus.scratch()
+    let mut pcm: List[f32] = list.new()
+    list.fill(mut pcm, 960, 0.0)
+    let measured = bound bytes 0 {
+        let mut sum = 0u64
+        for pass in 0u64 .. packets.REPEATS {
+            for j in 0u64 .. 8 {
+                let packet = list.slice(data, 80 * j, 80 * j + 80)
+                let n = result.unwrap(opus.decode(mut d, mut work, packet, mut pcm))
+                assert(n == 960)
+                let bits = float.to_bits32(pcm[480])
+                let v: u64 = int.widen(bits)
+                sum += v
+            }
+        }
+        sum
+    }
+    let sum = result.unwrap(measured)
+    let calls = 8 * packets.REPEATS
+    assert(calls > 0 && sum > 0)
+    let _ = stdout.write(out, "frames=\(calls) checksum=\(sum) funded_bytes=0\n")
+    Ok(())
+}

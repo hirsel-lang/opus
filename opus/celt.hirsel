@@ -65,7 +65,12 @@ type CeltState {
     prev: Inline[f32, 42],
     older: Inline[f32, 42],
     overlap: Inline[f32, 120],
-    history: Inline[f32, 2048],
+    history: Inline[f32, 4096],
+    loss: u64,
+    noise: bool,
+    lag: u64,
+    lpc: Inline[f32, 48],
+    background: Inline[f32, 42],
     cursor: u64,
     memory: Inline[f32, 2],
     last: Filter,
@@ -79,7 +84,12 @@ fn new_celt() -> CeltState noalloc {
         prev: [-28.0; 42],
         older: [-28.0; 42],
         overlap: [0.0; 120],
-        history: [0.0; 2048],
+        history: [0.0; 4096],
+        loss: 0,
+        noise: true,
+        lag: 0,
+        lpc: [0.0; 48],
+        background: [0.0; 42],
         cursor: 0,
         memory: [0.0; 2],
         last: off(),
@@ -96,6 +106,7 @@ type Frame {
     channels: u64,
     budget: u64,
     accumulate: bool,
+    lost: bool,
     transient: bool,
     silence: bool,
     spread: u64,
@@ -124,6 +135,7 @@ fn frame_info(lm: u64, start: u64, end: u64, channels: Channels, length: u64) ->
         channels: 1 + flag(channels == Stereo),
         budget: length * 8,
         accumulate: start != 0,
+        lost: false,
         transient: false,
         silence: false,
         spread: 2,
@@ -180,7 +192,9 @@ fn history(mut st: CeltState, f: Frame) noalloc {
             st.energy[21 + i] = st.energy[i]
         }
     }
+    let increase = 0.001f32 * real(order.min(160u64, st.loss + f.m))
     for i in 0u64 .. 42 {
+        st.background[i] = std.float.min_f32(st.background[i] + increase, st.energy[i])
         if i % 21 < f.start || i % 21 >= f.end {
             st.energy[i] = 0.0
             st.prev[i] = -28.0
@@ -210,7 +224,9 @@ fn celt_frame(
     shapes(mut e, mut work.spec, f)
     let anti = f.reserve > 0 && entropy.raw(mut e, 1) != 0
     finalize_energy(mut e, mut st, f)
-    if entropy.failed(e) || entropy.tell(e) > f.budget {
+    // Xiph clamps unused uniform codes to the final legal symbol. This
+    // remains decodable unless the frame's entropy budget was exceeded.
+    if entropy.tell(e) > f.budget {
         return Error(InvalidPacket)
     }
     if anti {
@@ -221,6 +237,10 @@ fn celt_frame(
     }
     synthesis(mut st, mut work.spec, mut work.transform, f, output_channels, at, mut work.output)
     history(mut st, f)
+    if st.loss == 0 {
+        st.noise = false
+    }
+    st.loss = 0
     st.seed = entropy.final_range(e)
     Ok(())
 }

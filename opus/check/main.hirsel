@@ -1,0 +1,91 @@
+//! Offline differential driver. Inputs and outputs are local files only.
+//! Each record has little-endian u16 payload size and duration, then u8
+//! operation (0 decode, 1 loss, 2 FEC, add 4 for reset), u8 channels and
+//! the packet. Output is u32 samples (zero on error), u32 range and PCM16.
+pub fn main(d: Dir, out: Stdout) -> Result[(), String] waits {
+    let mut cases: Bytes = list.new()
+    let Ok(()) = std.file.read(d, mut cases, "cases.bin") else {
+        return Error("missing cases.bin")
+    }
+    let mut result_bytes: Bytes = list.new()
+    let mut work = opus.scratch()
+    let mut state = opus.decoder(Mono)
+    let mut pcm: List[f32] = list.new()
+    list.fill(mut pcm, 11521, 0.0)
+    let mut at = 0u64
+    let mut tried = 0u64
+    let mut accepted = 0u64
+    let mut stride = 1u64
+    while at < list.len(cases) {
+        if list.len(cases) - at < 6 {
+            return Error("incomplete case header")
+        }
+        let length: u16 = list.word_le(cases, at)
+        let duration: u16 = list.word_le(cases, at + 2)
+        let size: u64 = int.widen(length)
+        let n: u64 = int.widen(duration)
+        let op = cases[at + 4]
+        let ch: u64 = int.widen(cases[at + 5])
+        at += 6
+        if size > list.len(cases) - at || op > 6 || op == 3 || ch < 1 || ch > 2 {
+            return Error("invalid case")
+        }
+        if op >= 4 || ch != stride {
+            state = opus.decoder(
+                if ch == 2 {
+                    Stereo
+                } else {
+                    Mono
+                },
+            )
+            stride = ch
+        }
+        let packet = list.slice(cases, at, at + size)
+        at += size
+        let prior = opus.final_range(state)
+        let _ = list.set(mut pcm, 11520, 0.625)
+        let _ = list.set(mut pcm, 0, 0.625)
+        let decoded = bound bytes 0 {
+            if op % 4 == 0 {
+                opus.decode(mut state, mut work, packet, mut pcm)
+            } else if op % 4 == 1 {
+                opus.conceal(mut state, mut work, n, mut pcm)
+            } else {
+                opus.recover(mut state, mut work, packet, n, mut pcm)
+            }
+        }
+        let frames = match result.unwrap(decoded) {
+            Ok(count) => {
+                assert(count > 0 && count <= 5760)
+                accepted += 1
+                count
+            },
+            Error(_) => {
+                assert(opus.final_range(state) == prior && float.eq(pcm[0], 0.625))
+                0u64
+            },
+        }
+        assert(float.eq(pcm[11520], 0.625))
+        let count: u32 = int.narrow(frames)
+        let range: u32 = int.narrow(opus.final_range(state))
+        list.put_word_le(mut result_bytes, count)
+        list.put_word_le(mut result_bytes, range)
+        for i in 0u64 .. frames * ch {
+            let v = pcm[i]
+            assert(float.lt(float.abs(v), 3.4028234e38f32))
+            let scaled = float.round(float.widen(v) * 32768.0)
+            let word: i16 = result
+                .unwrap(float.to_int(std.float.max(-32768.0, std.float.min(32767.0, scaled))))
+            list.put_word_le(mut result_bytes, word)
+        }
+        tried += 1
+    }
+    if tried == 0 {
+        return Error("empty case file")
+    }
+    let Ok(()) = std.file.write(d, "decoded.bin", result_bytes) else {
+        return Error("could not write output")
+    }
+    let _ = stdout.write(out, "attempted=\(tried) decoded=\(accepted) refused=\(tried-accepted)\n")
+    Ok(())
+}

@@ -92,9 +92,12 @@ if [ "$profile" = hirsel ]; then
         done
         cp "$vec_dir/testvector$n.bit" "$stage/"
     done
-    mkdir -p "$stage/package/rfc8251"
+    mkdir -p "$stage/package"
     cp "$repo/opus/"*.hirsel "$repo/opus/hirsel.hdata" "$repo/opus/hirsel.lock" "$stage/package/"
-    cp "$repo/opus/rfc8251/"*.hirsel "$repo/opus/rfc8251/hirsel.hdata" "$stage/package/rfc8251/"
+    for member in rfc8251 check bench; do
+        mkdir -p "$stage/package/$member"
+        cp "$repo/opus/$member/"*.hirsel "$repo/opus/$member/hirsel.hdata" "$stage/package/$member/"
+    done
     (cd "$stage/package" && "$compiler" build rfc8251 --frozen -o decode)
     (cd "$stage" && ./package/decode)
     score opus "$stage" mono

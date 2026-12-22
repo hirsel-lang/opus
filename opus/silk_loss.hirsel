@@ -1,0 +1,327 @@
+// Copyright (c) 2006-2011, Skype Limited. All rights reserved.
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+// - Redistributions of source code must retain the above copyright notice,
+// this list of conditions and the following disclaimer.
+// - Redistributions in binary form must reproduce the above copyright
+// notice, this list of conditions and the following disclaimer in the
+// documentation and/or other materials provided with the distribution.
+// - Neither the name of Internet Society, IETF or IETF Trust, nor the
+// names of specific contributors, may be used to endorse or promote
+// products derived from this software without specific prior written
+// permission.
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
+
+type Loss {
+    missing: bool,
+    voiced: bool,
+    pitch: i64,
+    tap: i64,
+    scale: i64,
+    seed: i64,
+    random: i64,
+    a: Inline[i64, 16],
+    excitation: Inline[i64, 320],
+    prev: i64,
+    gain: i64,
+    size: u64,
+    energy: i64,
+    shift: i64,
+    noise: Inline[i64, 320],
+    shape: Inline[i64, 16],
+    memory: Inline[i64, 16],
+    level: i64,
+    noise_seed: i64
+}
+
+fn loss() -> Loss noalloc {
+    Loss(
+        missing: false,
+        voiced: false,
+        pitch: 0,
+        tap: 0,
+        scale: 0,
+        seed: 0,
+        random: 0,
+        a: [0; 16],
+        excitation: [0; 320],
+        prev: 65536,
+        gain: 65536,
+        size: 0,
+        energy: 0,
+        shift: 0,
+        noise: [0; 320],
+        shape: [0; 16],
+        memory: [0; 16],
+        level: 0,
+        noise_seed: 3176576,
+    )
+}
+
+fn chirp(mut a: Inline[i64, 16], n: u64, factor: i64) noalloc {
+    let mut scale = factor
+    for i in 0u64 .. n {
+        a[i] = round_shift(scale * a[i], 16)
+        scale += round_shift(scale * (factor - 65536), 16)
+    }
+}
+
+fn root(x: i64) -> i64 noalloc {
+    if x <= 0 {
+        return 0
+    }
+    let z = headroom(x) + 1
+    let frac = ((x << z) >> 24) & 127
+    let base = if z & 1 != 0 {
+        32768i64
+    } else {
+        46214i64
+    }
+    let y = base >> (z / 2)
+    y + ((y * 213 * frac) >> 16)
+}
+
+type Power {
+    sum: i64,
+    shift: i64
+}
+
+// SILK accumulates squares in pairs and keeps two bits of headroom.
+fn energy(w: Work, base: u64, n: u64) -> Power noalloc {
+    let mut shift = 30 - headroom(si(n))
+    let mut sum = si(n)
+    for pass in 0u64 .. 2 {
+        for j in 0u64 .. n / 2 {
+            let a = w.pcm[base + 2 + 2 * j]
+            let b = w.pcm[base + 3 + 2 * j]
+            sum += (a * a + b * b) >> shift
+        }
+        if pass == 0 {
+            shift = order.max(0i64, shift + 2 - headroom(sum))
+            sum = 0
+        }
+    }
+    Power(sum: sum, shift: shift)
+}
+
+fn remember(
+    mut l: Loss,
+    mut w: Work,
+    p: Parameters,
+    f: Format,
+    base: u64,
+    a: Inline[i64, 16],
+    gains: Inline[i64, 4],
+) noalloc {
+    let len = f.khz * 5
+    l.voiced = p.kind == 2
+    l.tap = 0
+    l.pitch = si(18 * f.khz) * 256
+    if l.voiced {
+        for j in 0u64 .. f.subframes {
+            if j * len >= p.lag[f.subframes - 1] {
+                break
+            }
+            let k = f.subframes - 1 - j
+            let mut sum = 0i64
+            for i in 0u64 .. 5 {
+                sum += p.taps[5 * k + i]
+            }
+            if sum > l.tap {
+                l.tap = sum
+                l.pitch = si(p.lag[k]) * 256
+            }
+        }
+        if l.tap > 0 && l.tap < 11469 {
+            // The SILK multiply uses the signed low half of both operands.
+            let scale: i16 = int.truncate((11469i64 * 1024) / l.tap)
+            let wide: i64 = int.widen(scale)
+            l.tap = l.tap * wide >> 10
+        } else if l.tap > 15565 {
+            l.tap = l.tap * ((15565 * 16384) / l.tap) >> 14
+        }
+    }
+    l.a = a
+    l.scale = p.scale
+    l.prev = gains[f.subframes - 2]
+    l.gain = gains[f.subframes - 1]
+    l.size = f.n
+    for i in 0u64 .. f.n {
+        l.excitation[i] = w.excitation[i]
+    }
+    if l.shape[0] == 0 {
+        for i in 0u64 .. f.order {
+            l.shape[i] = si(i + 1) * (32767 / si(f.order + 1))
+        }
+    }
+    // Learn the comfort noise spectrum and excitation only on non-speech.
+    l.memory = [0; 16]
+    if p.kind == 0 {
+        for i in 0u64 .. f.order {
+            l.shape[i] += ((p.nlsf[i] - l.shape[i]) * 16348) >> 16
+        }
+        let mut best = 0u64
+        for k in 0u64 .. f.subframes {
+            if gains[k] > gains[best] {
+                best = k
+            }
+            l.level += ((gains[k] - l.level) * 4634) >> 16
+            if (l.level * 46396) >> 16 > gains[k] {
+                l.level = gains[k]
+            }
+        }
+        for j in 0u64 .. f.n - len {
+            let i = f.n - 1 - j
+            l.noise[i] = l.noise[i - len]
+        }
+        for j in 0u64 .. len {
+            l.noise[j] = w.excitation[best * len + j]
+        }
+    }
+    if l.missing {
+        let current = energy(w, base, f.n)
+        let prior = l.energy >> order.max(0i64, current.shift - l.shift)
+        let now = current.sum >> order.max(0i64, l.shift - current.shift)
+        if now > prior {
+            let z = headroom(prior)
+            let mut g = root((prior << z) / order.max(1i64, now >> order.max(0i64, 24 - z))) * 16
+            let slope = 4 * ((65536 - g) / si(f.n))
+            for j in 0u64 .. f.n {
+                w.pcm[base + 2 + j] = (g * w.pcm[base + 2 + j]) >> 16
+                g += slope
+                if g > 65536 {
+                    break
+                }
+            }
+        }
+    }
+    l.missing = false
+}
+
+fn predict(mut memory: Inline[i64, 16], a: Inline[i64, 16], n: u64, exc: i64) -> i64 noalloc {
+    let mut sum = si(n / 2)
+    for j in 0u64 .. n {
+        sum += (memory[15 - j] * a[j]) >> 16
+    }
+    let value = sat32(exc + sat32(wrap(sum) * 16))
+    for j in 0u64 .. 15 {
+        memory[j] = memory[j + 1]
+    }
+    memory[15] = value
+    value
+}
+
+fn comfort(mut l: Loss, mut w: Work, f: Format, base: u64) noalloc {
+    let g = (l.random * l.gain) >> 16
+    let gain = if g >= 2097152 || l.level > 8388608 {
+        root((l.level >> 16) * (l.level >> 16) - 32 * (g >> 16) * (g >> 16)) << 10
+    } else {
+        root(((l.level * l.level) >> 16) - 32 * ((g * g) >> 16)) << 2
+    }
+    let a = lpc(l.shape, f.order)
+    let mut mask = 255i64
+    while mask > si(f.n) {
+        mask >>= 1
+    }
+    for j in 0u64 .. f.n {
+        l.noise_seed = wrap(907633515 + 196314165 * l.noise_seed)
+        let idx = ui((l.noise_seed >> 24) & mask)
+        let x = predict(mut l.memory, a, f.order, l.noise[idx])
+        let v = sat16(round_shift(wrap((x * gain) >> 16), 8))
+        w.pcm[base + 2 + j] = sat16(w.pcm[base + 2 + j] + v)
+    }
+    let power = energy(w, base, f.n)
+    l.energy = power.sum
+    l.shift = power.shift
+}
+
+fn conceal_channel(mut ch: Channel, mut w: Work, f: Format, base: u64) noalloc {
+    let mut l = ch.loss
+    let len = f.khz * 5
+    let mem = f.khz * 20
+    if l.size == 0 {
+        l.pitch = si(f.n) * 128
+    }
+    let mut power: Inline[i64, 2] = [0; 2]
+    for k in 0u64 .. 2 {
+        let g = if k == 0 {
+            l.prev
+        } else {
+            l.gain
+        }
+        for j in 0u64 .. len {
+            let x = l.excitation[(f.subframes - 2 + k) * len + j]
+            let v = sat16((x * (g >> 6)) >> 24)
+            power[k] += v * v
+        }
+    }
+    let from = int.saturating_sub(
+        l.size,
+        128
+            + len
+                * if power[0] < power[1] {
+                    1u64
+                } else {
+                    0u64
+                },
+    )
+    let harmonic = if l.missing {
+        31130i64
+    } else {
+        32440i64
+    }
+    let mut noise = if l.voiced {
+        if l.missing {
+            26214i64
+        } else {
+            31130i64
+        }
+    } else if l.missing {
+        29491i64
+    } else {
+        32440i64
+    }
+    chirp(mut l.a, f.order, 64881)
+    if !l.missing {
+        l.random = 16384
+        if l.voiced {
+            l.random = (order.max(3277i64, 16384 - l.tap) * l.scale) >> 14
+        } else {
+            let damp = clamp(prediction_gain(l.a, f.order), 4194304, 134217728) * 8
+            noise = ((damp * noise) >> 16) >> 14
+        }
+    }
+    let inv = order.min(1073741823i64, inverse_gain(l.gain, 46))
+    rewhiten(ch, mut w, base, mem, 0, ui(round_shift(l.pitch, 8)), l.a, f.order, inv)
+    for k in 0u64 .. f.subframes {
+        let lag = ui(round_shift(l.pitch, 8))
+        for j in mem + k * len .. mem + (k + 1) * len {
+            l.seed = wrap(907633515 + 196314165 * l.seed)
+            let idx = from + ui((l.seed >> 25) & 127)
+            let tone = 2 + ((w.pitch[j - lag] * l.tap) >> 16)
+            w.pitch[j] = wrap(4 * (tone + ((l.excitation[idx] * l.random) >> 16)))
+        }
+        l.tap = (l.tap * harmonic) >> 15
+        l.random = (l.random * noise) >> 15
+        l.pitch = order.min(si(18 * f.khz) * 256, l.pitch + ((l.pitch * 655) >> 16))
+    }
+    for j in 0u64 .. f.n {
+        let x = predict(mut ch.lpc, l.a, f.order, w.pitch[mem + j])
+        w.pcm[base + 2 + j] = sat16(round_shift(wrap((x * (l.gain >> 6)) >> 16), 8))
+    }
+    save_history(mut ch, w, base, mem, f.n)
+    comfort(mut l, mut w, f, base)
+    l.missing = true
+    ch.loss = l
+}

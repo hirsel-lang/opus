@@ -3,8 +3,8 @@
 Native Hirsel Opus decoding for [RFC 6716](https://www.rfc-editor.org/rfc/rfc6716)
 with [RFC 8251](https://www.rfc-editor.org/rfc/rfc8251). This workspace has no
 foreign bindings. It decodes SILK, hybrid and CELT packets to 48 kHz
-mono or stereo. Loss concealment, FEC recovery, DTX, transitions requiring
-concealment and encoding are still pending.
+mono or stereo, including mode and bandwidth changes, DTX, packet loss
+concealment and in-band FEC. Encoding and DRED are outside this decoder.
 Keep live packets on the contained packages.
 
 ## Reading packets
@@ -54,10 +54,18 @@ list.fill(mut pcm, opus.MAX_SAMPLES, 0.0)
 let frames = opus.decode(mut dec, mut work, packet, mut pcm)?
 ```
 
-Frames shorter than two bytes and recovery requests
-return `Error(Unsupported(mode))` after input validation.
-Concealment returns `NoHistory` before the first decode and `Unsupported`
-with the last decoded mode afterwards. Treat the first unsupported packet as a break in the stream.
+A received frame of zero or one payload byte signals DTX. Pass the
+received packet to `decode`. Use `conceal` for an actual gap, in multiples
+of 120 samples up to 5,760. Without history either path produces silence.
+Both advance the predictor when history exists and return a zero range.
+
+When the next packet arrives in time, `recover` handles the requested
+missing duration. It conceals any prefix and reads SILK repair frames from
+the first Opus frame. Missing repair data and CELT use concealment.
+Then call `decode` once for the arriving packet. A successful `recover`
+reports samples produced, including any concealment. It does not certify
+that the sender included FEC.
+
 Decode commits history and PCM only after every frame succeeds. Reuse
 scratch across streams sequentially. Reset the decoder at a new stream.
 
@@ -71,16 +79,20 @@ at most ten pulse escapes and four levels of shell splits. The decoder
 reads any repair data before normal speech without synthesizing it.
 
 Each channel keeps 320 past samples, 16 line frequencies, 16 LPC samples
-and 21 resampler values. Shared speech scratch holds 644 channel samples,
-640 pitch values, 648 resampling values and 320 excitation values, all
+and 21 resampler values. Loss recovery adds two 320-value excitation
+buffers and three 16-value filters per channel. Lost subframes use
+attenuated pitch and random excitation with comfort noise. The next good
+frame ramps up from the concealed energy. Shared speech scratch holds
+644 channel samples, 640 pitch values, 648 resampling values and 320
+excitation values, all
 `i64`. The two channels reuse the pitch, resampling and excitation arrays.
 
 Hybrid frames share one entropy cursor. CELT starts at band 17 and adds
 its high bands to the 16 kHz speech resampled to 48 kHz. A transition can
 carry a separate 5 ms CELT frame. Scratch reserves 480 `f32` samples for
 this audio. The decoder blends over 120 samples per channel and includes
-the redundant frame’s range in `final_range`. A switch without redundancy
-can still need a concealment fade, which is pending.
+the redundant frame’s range in `final_range`. A mode switch without redundancy
+can use up to 5 ms of concealment for the same transition.
 
 ## CELT limits
 
@@ -91,12 +103,21 @@ at most 21 bands per channel and 960 samples per channel. A band has at most
 The pulse decoder stores one row of at most 130 counts. The FFT uses at most
 480 complex values. Short transforms share the same storage.
 
-Per stream, the main storage is 2,048 filtered samples, 120 overlap samples
-and 126 energy values, all `f32`. Scratch includes an 11,520-sample PCM staging
+Per stream, the main storage is 4,096 filtered samples, 120 overlap samples,
+48 predictor coefficients and 168 energy values, all `f32`. Scratch includes an 11,520-sample PCM staging
 area, two 1,920-value spectral arrays, 176 folding values and 3,900 transform
 values. These are array capacities, excluding metadata and stack temporaries.
 The synthesis law runs a two-frame stock packet with `bound bytes 0` and
 checks the mono downmix and stereo output against Xiph 1.5.2 after reset.
+
+CELT concealment uses at most 2,048 past samples per channel, 155 coarse
+pitch candidates and two neighborhoods of five refinements. It extrapolates
+up to 960 samples plus 120 overlap samples with a 24-tap filter. Hybrid
+high bands and long CELT losses use noise shaped by past band energies.
+The predictor reuses the spectral arrays. At most 48 concealment units
+fit in a call. Every packet and recovery call stages output in caller-owned
+scratch. Decoder history is a fixed-size value copied for transactional
+updates. There is no growing packet queue.
 
 ## Reproduce
 
@@ -120,3 +141,11 @@ Either original reference (`.dec` or `m.dec`) may satisfy Q ≥ 0%. Exit 0
 requires 24 passes. Exit 2 reports incomplete support. Missing inputs,
 invalid framing and comparison failures are errors. These checks do not
 establish listening quality, isolation or playback deadlines.
+
+
+The [decoder checks](check/README.md) cover the Xiph prefix, padding,
+transition and loss cases and a deterministic corrupt corpus. The
+[CPU benchmark](bench/README.md) uses the same eight synthetic hybrid
+packets in each decoder. The native codec has no sandbox boundary
+equivalent to the contained modules. Test coverage alone cannot establish
+that equivalence.

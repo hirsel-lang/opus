@@ -143,6 +143,9 @@ fn header(mut e: entropy.Decoder, mut st: CeltState, mut f: Frame) noalloc {
     }
     f.transient = f.lm > 0 && entropy.tell(e) + 3 <= f.budget && entropy.bit_logp(mut e, 3)
     let intra = entropy.tell(e) + 3 <= f.budget && entropy.bit_logp(mut e, 3)
+    if !intra && st.loss != 0 {
+        damp_after_loss(mut st, f)
+    }
     coarse(mut e, mut st, f, intra)
     time_frequency(mut e, mut f)
     if entropy.tell(e) + 4 <= f.budget {
