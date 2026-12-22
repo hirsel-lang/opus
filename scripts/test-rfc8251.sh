@@ -2,8 +2,13 @@
 # Decodes all 12 official RFC 8251 test vectors (mono + stereo = 24 streams)
 # through the decoders of hirsel.ai/opus_native and hirsel.ai/opus_dnn, and
 # verifies every output against Xiph's reference opus_compare quality bound
-# (Q >= 0%).
+# (Q >= 0%). Pass --hirsel first to run the native Hirsel profile alone.
 set -eu
+profile=contained
+if [ "${1:-}" = --hirsel ]; then
+    profile=hirsel
+    shift
+fi
 repo=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 work=${1:-$(mktemp -d "${TMPDIR:-/tmp}/opus-rfc8251.XXXXXX")}
 mkdir -p "$work"
@@ -11,9 +16,9 @@ work=$(CDPATH='' cd -- "$work" && pwd)
 compiler=${HIRSEL:-hirsel}
 
 expected_sha=6b26a22f9ba87b2b836906a9bb7afec5f8e54d49553b1200382520ee6fedfa55
-if [ -d "${OPUS_RFC8251_DIR:-}" ]; then
+if [ "$profile" = contained ] && [ -d "${OPUS_RFC8251_DIR:-}" ]; then
     vec_dir=$OPUS_RFC8251_DIR
-elif [ -d /tmp/ref-opus/opus_newvectors ]; then
+elif [ "$profile" = contained ] && [ -d /tmp/ref-opus/opus_newvectors ]; then
     vec_dir=/tmp/ref-opus/opus_newvectors
 else
     tarball="$work/opus_testvectors-rfc8251.tar.gz"
@@ -35,6 +40,69 @@ fi
 cc_bin=${CC:-cc}
 compare="$work/opus_compare"
 "$cc_bin" -O2 "$repo/scripts/opus_compare.c" -lm -o "$compare"
+
+matched=0
+unsupported=0
+score() {
+    package=$1
+    stage=$2
+    mode=$3
+    flag=""
+    if [ "$mode" = stereo ]; then
+        flag="-s"
+    fi
+    for n in 01 02 03 04 05 06 07 08 09 10 11 12; do
+        pcm="$stage/decoded_${n}_${mode}.pcm"
+        if [ "$package" = opus ] && [ -s "$stage/decoded_${n}_${mode}.unsupported" ]; then
+            # Both reference alternatives contain interleaved stereo signed 16-bit PCM.
+            read -r frames < "$stage/decoded_${n}_${mode}.unsupported"
+            if [ "$((frames * 4))" -ne "$(wc -c < "$vec_dir/testvector${n}.dec")" ]; then
+                echo "FAIL: testvector${n} ($mode) packet durations disagree with reference" >&2
+                exit 1
+            fi
+            unsupported=$((unsupported + 1))
+            continue
+        fi
+        passed=0
+        best_line=""
+        for ref in "$vec_dir/testvector${n}.dec" "$vec_dir/testvector${n}m.dec"; do
+            [ -f "$ref" ] || continue
+            # shellcheck disable=SC2086
+            if out=$("$compare" $flag "$ref" "$pcm" 2>&1); then
+                passed=1
+                best_line=$(printf '%s\n' "$out" | grep 'Opus quality metric' || true)
+                break
+            fi
+        done
+        if [ "$passed" -ne 1 ]; then
+            echo "FAIL: $package testvector${n} ($mode) failed opus_compare quality bound" >&2
+            exit 1
+        fi
+        matched=$((matched + 1))
+        printf 'PASS %s testvector%s (%-6s): %s\n' "$package" "$n" "$mode" "$best_line"
+    done
+}
+
+if [ "$profile" = hirsel ]; then
+    stage=$(mktemp -d "$work/hirsel.XXXXXXXX")
+    for n in 01 02 03 04 05 06 07 08 09 10 11 12; do
+        for suffix in .bit .dec m.dec; do
+            file="$vec_dir/testvector$n$suffix"
+            [ -s "$file" ] || { echo "Missing or empty $file" >&2; exit 1; }
+        done
+        cp "$vec_dir/testvector$n.bit" "$stage/"
+    done
+    mkdir -p "$stage/package/rfc8251"
+    cp "$repo/opus/"*.hirsel "$repo/opus/hirsel.hdata" "$repo/opus/hirsel.lock" "$stage/package/"
+    cp "$repo/opus/rfc8251/"*.hirsel "$repo/opus/rfc8251/hirsel.hdata" "$stage/package/rfc8251/"
+    (cd "$stage/package" && "$compiler" build rfc8251 --frozen -o decode)
+    (cd "$stage" && ./package/decode)
+    score opus "$stage" mono
+    score opus "$stage" stereo
+    echo "hirsel.ai/opus attempted=24 passed=$matched unsupported=$unsupported"
+    [ "$matched" -eq 24 ] || exit 2
+    exit 0
+fi
 
 ws="$work/ws"
 rm -rf "$ws"
@@ -64,34 +132,6 @@ decode() {
 decode decode "$work/stage"
 decode decode_dnn "$work/stage_dnn"
 
-score() {
-    package=$1
-    stage=$2
-    mode=$3
-    flag=""
-    if [ "$mode" = stereo ]; then
-        flag="-s"
-    fi
-    for n in 01 02 03 04 05 06 07 08 09 10 11 12; do
-        pcm="$stage/decoded_${n}_${mode}.pcm"
-        passed=0
-        best_line=""
-        for ref in "$vec_dir/testvector${n}.dec" "$vec_dir/testvector${n}m.dec"; do
-            [ -f "$ref" ] || continue
-            # shellcheck disable=SC2086
-            if out=$("$compare" $flag "$ref" "$pcm" 2>&1); then
-                passed=1
-                best_line=$(printf '%s\n' "$out" | grep 'Opus quality metric' || true)
-                break
-            fi
-        done
-        if [ "$passed" -ne 1 ]; then
-            echo "FAIL: $package testvector${n} ($mode) failed opus_compare quality bound" >&2
-            exit 1
-        fi
-        printf 'PASS %s testvector%s (%-6s): %s\n' "$package" "$n" "$mode" "$best_line"
-    done
-}
 jobs=""
 for mode in stereo mono; do
     score opus_native "$work/stage" "$mode" &

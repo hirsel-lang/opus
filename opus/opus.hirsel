@@ -1,0 +1,73 @@
+//! Native Opus at 48 kHz. PCM synthesis and loss recovery are not available yet.
+
+pub opaque type Decoder {
+    channels: Channels
+}
+
+pub opaque type Scratch {
+    layout: Packet
+}
+
+pub fn decoder(channels: Channels) -> Decoder noalloc {
+    Decoder(channels: channels)
+}
+
+pub fn scratch() -> Scratch noalloc {
+    Scratch(layout: packet())
+}
+
+pub fn reset(mut d: Decoder) noalloc {
+    d = decoder(d.channels)
+}
+
+fn capacity(d: Decoder, samples: u64, pcm: List[f32]) -> Result[(), Error] noalloc {
+    if samples == 0 || samples > MAX_SAMPLES || samples % 120 != 0 {
+        return Error(BadDuration)
+    }
+    let stride = if d.channels == Stereo {
+        2u64
+    } else {
+        1u64
+    }
+    if list.len(pcm) < samples * stride {
+        return Error(BufferTooSmall)
+    }
+    Ok(())
+}
+
+/// Decode a received packet, including a TOC-only silence packet.
+/// PCM is interleaved. The return value counts frames per channel.
+pub fn decode(
+    mut d: Decoder,
+    mut work: Scratch,
+    data: Bytes,
+    mut pcm: List[f32],
+) -> Result[u64, Error] noalloc {
+    let n = parse(mut work.layout, data)?
+    capacity(d, n, pcm)?
+    Error(Unsupported(work.layout.mode))
+}
+
+/// Conceal a missing duration in 2.5 ms units expressed as samples per channel.
+pub fn conceal(
+    mut d: Decoder,
+    mut work: Scratch,
+    samples: u64,
+    mut pcm: List[f32],
+) -> Result[u64, Error] noalloc {
+    capacity(d, samples, pcm)?
+    Error(NoHistory)
+}
+
+/// Recover the missing audio preceding the supplied packet.
+pub fn recover(
+    mut d: Decoder,
+    mut work: Scratch,
+    data: Bytes,
+    samples: u64,
+    mut pcm: List[f32],
+) -> Result[u64, Error] noalloc {
+    let _ = parse(mut work.layout, data)?
+    capacity(d, samples, pcm)?
+    Error(Unsupported(work.layout.mode))
+}

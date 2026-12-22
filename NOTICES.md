@@ -24,3 +24,13 @@ libopus and includes the upstream RFC 8251 comparison utility source.
     SHA-256, as test references. They are not redistributed here.
   - `c/vec_wasm.h` (WebAssembly SIMD versions of the kernels in libopus
     `dnn/vec.h`, BSD-3-Clause)
+
+## Native Hirsel port
+
+The reference revision for [Opus 1.5.2](https://github.com/xiph/opus/tree/ddbe48383984d56acd9e1ab6a090c54ca6b735a6)
+is `ddbe48383984d56acd9e1ab6a090c54ca6b735a6`.
+[Packet framing](opus/packet.hirsel) adapts `src/opus.c` by Jean-Marc Valin
+and Koen Vos. [Entropy decoding](opus/entropy.hirsel) adapts `celt/entdec.c`,
+`celt/entcode.c` and `celt/entcode.h` by Timothy B. Terriberry and Xiph.Org.
+The source files retain the applicable two-clause BSD notices. See also
+[COPYING.opus](COPYING.opus) and the [Opus patent grants](https://opus-codec.org/license/).

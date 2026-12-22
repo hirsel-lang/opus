@@ -18,6 +18,10 @@ Tests and programs declare the `Foreign[Opus]` entry binding in their manifests;
 because both modules are `Contained`, consumers bind them with `authority: []`
 and need no CLI `--grant Foreign=...`.
 
+The separate [native Hirsel package](opus/README.md) implements packet framing
+and entropy decoding. It cannot yet produce PCM. Keep using the contained
+packages for live traffic.
+
 ## Rebuild
 
 Set `HIRSEL` to a toolchain with Contained foreign support, `ZIG` to Zig 0.16.0

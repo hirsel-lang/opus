@@ -63,6 +63,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@cb2721d8d03a49262cef300103c831ff777bc34f
+      - name: Check native Hirsel framing, range decoder and vector runner
+        working-directory: opus
+        run: |
+          hirsel fmt --check --signatures .
+          hirsel test . --frozen --all -j 4 --test-timeout 300
+          hirsel pack . --frozen -o opus.hpkg
+          hirsel build rfc8251 --frozen -o decode
       - name: Run full 12-vector RFC 8251 conformance suite
         run: scripts/test-rfc8251.sh "$RUNNER_TEMP/rfc8251"
       - name: Compare neural coding with upstream libopus

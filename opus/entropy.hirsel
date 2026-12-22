@@ -1,0 +1,193 @@
+// Copyright (c) 2001-2011 Timothy B. Terriberry
+// Copyright (c) 2008-2009 Xiph.Org Foundation
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+//
+// - Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//
+// - Redistributions in binary form must reproduce the above copyright
+// notice, this list of conditions and the following disclaimer in the
+// documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+// OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+// PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+// LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+// NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+
+pkg opaque scoped type Decoder {
+    frame: View[Bytes],
+    front: u64,
+    back: u64,
+    window: u64,
+    available: u64,
+    previous: u64,
+    width: u64,
+    value: u64,
+    total_bits: u64,
+    corrupt: bool
+}
+
+// RFC 6716 section 4.1 allows both readers to touch the same byte.
+// Each independently reads zeros beyond its end of the frame.
+fn forward(mut d: Decoder) -> u64 noalloc {
+    if d.front == list.len(d.frame) {
+        return 0
+    }
+    let byte: u64 = int.widen(d.frame[d.front])
+    d.front += 1
+    byte
+}
+
+fn normalize(mut d: Decoder) noalloc {
+    while d.width <= 8388608 {
+        let next = forward(mut d)
+        let symbol = ((d.previous & 1) << 7) | (next >> 1)
+        d.previous = next
+        d.width <<= 8
+        d.value = ((d.value << 8) | (255 - symbol)) & 2147483647
+        d.total_bits += 8
+    }
+}
+
+pkg fn start(frame: Bytes) -> Decoder in frame noalloc {
+    let mut prefix = 0u64
+    for i in 0u64 .. 4 {
+        prefix <<= 8
+        if i < list.len(frame) {
+            let byte: u64 = int.widen(frame[i])
+            prefix |= byte
+        }
+    }
+    Decoder(
+        frame: view frame,
+        front: order.min(4u64, list.len(frame)),
+        back: list.len(frame),
+        window: 0,
+        available: 0,
+        previous: prefix & 255,
+        width: 2147483648,
+        value: 2147483647 - (prefix >> 1),
+        total_bits: 33,
+        corrupt: false,
+    )
+}
+
+pkg fn final_range(d: Decoder) -> u64 noalloc {
+    d.width
+}
+
+pkg fn failed(d: Decoder) -> bool noalloc {
+    d.corrupt
+}
+
+fn ilog(x: u64) -> u64 noalloc {
+    int.widen(64u32 - int.leading_zeros(x))
+}
+
+pkg fn tell(d: Decoder) -> u64 noalloc {
+    d.total_bits - ilog(d.width)
+}
+
+const CORRECTION: Inline[u64, 8] = [35733, 38967, 42495, 46340, 50535, 55109, 60097, 65535]
+
+pkg fn tell_frac(d: Decoder) -> u64 noalloc {
+    let bits = ilog(d.width)
+    let r = d.width >> (bits - 16)
+    let bucket = (r >> 12) - 8
+    let extra = if r > CORRECTION[bucket] {
+        1u64
+    } else {
+        0u64
+    }
+    (d.total_bits - bits) * 8 - bucket - extra
+}
+
+// Models supply a positive total up to 65536, and update with the interval
+// containing this frequency. The first interval absorbs the division remainder.
+pkg fn frequency(d: Decoder, total: u64) -> u64 noalloc {
+    total - order.min(total, d.value / (d.width / total) + 1)
+}
+
+pkg fn update(mut d: Decoder, low: u64, high: u64, total: u64) noalloc {
+    let unit = d.width / total
+    let skip = unit * (total - high)
+    d.value -= skip
+    d.width = if low == 0 {
+        d.width - skip
+    } else {
+        unit * (high - low)
+    }
+    normalize(mut d)
+}
+
+pkg fn bit_logp(mut d: Decoder, logp: u64) -> bool noalloc {
+    let split = d.width >> logp
+    let one = d.value < split
+    if one {
+        d.width = split
+    } else {
+        d.value -= split
+        d.width -= split
+    }
+    normalize(mut d)
+    one
+}
+
+pkg fn icdf(mut d: Decoder, table: Bytes, bits: u64) -> u64 noalloc {
+    let unit = d.width >> bits
+    let mut upper = d.width
+    for i in 0u64 .. list.len(table) {
+        let probability: u64 = int.widen(table[i])
+        let lower = unit * probability
+        if d.value >= lower {
+            d.value -= lower
+            d.width = upper - lower
+            normalize(mut d)
+            return i
+        }
+        upper = lower
+    }
+    d.corrupt = true
+    0
+}
+
+pkg fn raw(mut d: Decoder, bits: u64) -> u64 noalloc {
+    while d.available < bits {
+        if d.back != 0 {
+            d.back -= 1
+            let byte: u64 = int.widen(d.frame[d.back])
+            d.window |= byte << d.available
+        }
+        d.available += 8
+    }
+    let value = d.window & ((1u64 << bits) - 1)
+    d.window >>= bits
+    d.available -= bits
+    d.total_bits += bits
+    value
+}
+
+pkg fn uniform(mut d: Decoder, total: u64) -> u64 noalloc {
+    let max_value = total - 1
+    let bits = int.saturating_sub(ilog(max_value), 8)
+    let symbols = (max_value >> bits) + 1
+    let high = frequency(d, symbols)
+    update(mut d, high, high + 1, symbols)
+    let value = (high << bits) | raw(mut d, bits)
+    if value > max_value {
+        d.corrupt = true
+        return max_value
+    }
+    value
+}

@@ -1,0 +1,109 @@
+@test
+fn law_entropy() {
+    // Xiph 1.5.2 ec_enc, with interleaved range symbols and reverse raw bits.
+    let mut d = entropy.start(b"\xfd\x7f\xf4\xf2\x00\x00\x05\xe6\x89\x1d\x5e\x09\x1e\x3f\x17")
+    assert(entropy.tell(d) == 1)
+    assert(entropy.bit_logp(mut d, 3))
+    assert(entropy.icdf(mut d, b"\xb4\x80\x14\x00", 8) == 2)
+    assert(entropy.uniform(mut d, 251) == 250)
+    assert(entropy.raw(mut d, 10) == 791)
+    assert(entropy.uniform(mut d, 90000) == 89999)
+    assert(entropy.frequency(d, 77) == 34)
+    entropy.update(mut d, 13, 35, 77)
+    assert(entropy.raw(mut d, 24) == 11256099)
+    assert(entropy.uniform(mut d, 4294967295) == 4206678307)
+    assert(!entropy.bit_logp(mut d, 1))
+    assert(entropy.final_range(d) == 24000384)
+    assert(entropy.tell(d) == 99)
+    assert(entropy.tell_frac(d) == 788)
+    assert(!entropy.failed(d))
+}
+
+@test
+fn law_frame_boundaries() {
+    let mut p = opus.packet()
+    assert(opus.parse(mut p, b"\x18") == Ok(2880))
+    assert(p.mode == Silk && p.count == 1 && p.lengths[0] == 0)
+    assert(opus.parse(mut p, b"\x6dABCD") == Ok(1920))
+    assert(p.mode == Hybrid && p.channels == Stereo && p.lengths[1] == 2)
+    assert(opus.parse(mut p, b"\x82\x02abc") == Ok(240))
+    assert(p.mode == Celt && p.payload == 2 && p.lengths[0] == 2 && p.lengths[1] == 1)
+    assert(opus.parse(mut p, b"\x83\xc3\x02\x01\x00ABCxy") == Ok(360))
+    assert(p.payload == 5 && p.lengths[0] == 1 && p.lengths[1] == 0 && p.lengths[2] == 2)
+    assert(opus.parse(mut p, b"\x83\x30") == Ok(5760))
+    assert(p.count == 48 && p.lengths[47] == 0)
+}
+
+@test
+fn law_delimited_and_padding() {
+    let mut p = opus.packet()
+    let joined = b"\x83\xc3\x02\x01\x00\x02ABCxy\x18"
+    assert(opus.parse_delimited(mut p, joined) == Ok(360))
+    assert(p.packet_bytes == 11 && p.payload == 6 && p.lengths[2] == 2)
+    let rest = list.slice(joined, p.packet_bytes, list.len(joined))
+    assert(opus.parse(mut p, rest) == Ok(2880))
+    assert(opus.parse_delimited(mut p, b"\x01\x02ABCDx") == Ok(960))
+    assert(p.packet_bytes == 6 && p.lengths[0] == 2 && p.lengths[1] == 2)
+    assert(opus.parse_delimited(mut p, b"\x01\x02ABC") == Error(InvalidPacket))
+    assert(opus.parse_delimited(mut p, b"\x02\x00\xfc") == Error(InvalidPacket))
+    let mut data: Bytes = list.new()
+    list.append(mut data, b"\x83\xc2\xff\x01\xff\xff")
+    list.fill(mut data, 1275 + 255, 0)
+    assert(opus.parse(mut p, data) == Ok(240))
+    assert(p.payload == 6 && p.lengths[0] == 1275 && p.lengths[1] == 0)
+    assert(p.packet_bytes == list.len(data))
+    assert(opus.parse(mut p, list.slice(data, 0, list.len(data) - 1)) == Error(InvalidPacket))
+}
+
+@test
+fn law_invalid_framing() {
+    let mut p = opus.packet()
+    assert(opus.parse(mut p, b"") == Error(InvalidPacket))
+    assert(opus.parse(mut p, b"\x01X") == Error(InvalidPacket))
+    assert(opus.parse(mut p, b"\x02\xfc") == Error(InvalidPacket))
+    assert(opus.parse(mut p, b"\x02\x03AB") == Error(InvalidPacket))
+    assert(opus.parse(mut p, b"\x83") == Error(InvalidPacket))
+    assert(opus.parse(mut p, b"\x83\x00") == Error(InvalidPacket))
+    assert(opus.parse(mut p, b"\x83\x31") == Error(InvalidPacket))
+    assert(opus.parse(mut p, b"\x1b\x03") == Error(InvalidPacket))
+    assert(opus.parse(mut p, b"\x83\x03AB") == Error(InvalidPacket))
+    assert(opus.parse(mut p, b"\x83\x41\xff") == Error(InvalidPacket))
+    assert(opus.parse(mut p, b"\x83\xc2\x01\xfc\x00") == Error(InvalidPacket))
+    assert(opus.parse(mut p, b"\x83\x83\x01\x02AB") == Error(InvalidPacket))
+    let mut large: Bytes = list.new()
+    list.fill(mut large, 1277, 0)
+    assert(opus.parse(mut p, large) == Error(InvalidPacket))
+    assert(opus.parse(mut p, list.slice(large, 0, 1276)) == Ok(480))
+}
+
+@test
+fn law_decode_refusal() {
+    let mut d = opus.decoder(Stereo)
+    let mut work = opus.scratch()
+    let mut pcm: List[f32] = list.new()
+    list.fill(mut pcm, 1920, 0.25)
+    assert(opus.decode(mut d, mut work, b"\x08", mut pcm) == Error(Unsupported(Silk)))
+    assert(opus.decode(mut d, mut work, b"\x68x", mut pcm) == Error(Unsupported(Hybrid)))
+    assert(opus.decode(mut d, mut work, b"\x98x", mut pcm) == Error(Unsupported(Celt)))
+    assert(opus.decode(mut d, mut work, b"", mut pcm) == Error(InvalidPacket))
+    assert(opus.decode(mut d, mut work, b"\x10", mut pcm) == Error(BufferTooSmall))
+    assert(opus.recover(mut d, mut work, b"\x08", 960, mut pcm) == Error(Unsupported(Silk)))
+    opus.reset(mut d)
+    assert(opus.conceal(mut d, mut work, 961, mut pcm) == Error(BadDuration))
+    assert(opus.conceal(mut d, mut work, 960, mut pcm) == Error(NoHistory))
+    for sample in pcm {
+        assert(float.eq(sample, 0.25))
+    }
+}
+
+@test
+fn law_entropy_overlap() {
+    let mut d = entropy.start(b"\xff")
+    assert(entropy.bit_logp(mut d, 1))
+    assert(entropy.raw(mut d, 5) == 31)
+    assert(entropy.raw(mut d, 8) == 7)
+    assert(entropy.raw(mut d, 8) == 0)
+    let mut bad = entropy.start(b"\xff\xff")
+    assert(entropy.uniform(mut bad, 257) == 256)
+    assert(entropy.failed(bad))
+}

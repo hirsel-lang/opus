@@ -1,0 +1,114 @@
+//! Decode RFC 8251 streams for the independent Xiph opus_compare executable.
+
+fn append_pcm(mut output: Bytes, pcm: List[f32], count: u64) {
+    for i in 0u64 .. count {
+        let v: f64 = float.widen(pcm[i])
+        let scaled = float.round(v * 32768.0)
+        let sample: i32 = result.unwrap(float.to_int(scaled))
+        let limited = order.max(-32768i32, order.min(32767i32, sample))
+        let word: i16 = int.narrow(limited)
+        list.put_word_le(mut output, word)
+    }
+}
+
+fn run(
+    d: Dir,
+    out: Stdout,
+    number: String,
+    data: Bytes,
+    channels: opus.Channels,
+) -> Result[(), String] waits {
+    let stride = if channels == Mono {
+        1u64
+    } else {
+        2u64
+    }
+    let layout = if channels == Mono {
+        "mono"
+    } else {
+        "stereo"
+    }
+    let mut dec = opus.decoder(channels)
+    let mut work = opus.scratch()
+    let mut pcm: List[f32] = list.with_capacity(opus.MAX_SAMPLES * stride)
+    list.fill(mut pcm, opus.MAX_SAMPLES * stride, 0.0)
+    let mut output: Bytes = list.new()
+    let mut at = 0u64
+    let mut packets = 0u64
+    let mut frames = 0u64
+    let mut header = opus.packet()
+    let mut silk = 0u64
+    let mut hybrid = 0u64
+    let mut celt = 0u64
+    while at < list.len(data) {
+        if list.len(data) - at < 8 {
+            return Error("truncated packet header")
+        }
+        let length: u32 = list.word_be(data, at)
+        let size: u64 = int.widen(length)
+        at += 8
+        if size == 0 || size > list.len(data) - at {
+            return Error("invalid packet length")
+        }
+        let packet = list.slice(data, at, at + size)
+        let Ok(expected) = opus.parse(mut header, packet) else {
+            return Error("invalid framing in testvector\(number) at packet \(packets)")
+        }
+        frames += expected
+        match opus.decode(mut dec, mut work, packet, mut pcm) {
+            Ok(n) => {
+                if n != expected {
+                    return Error("invalid decoded duration")
+                }
+                append_pcm(mut output, pcm, n * stride)
+            },
+            Error(Unsupported(Silk)) => {
+                silk += 1
+            },
+            Error(Unsupported(Hybrid)) => {
+                hybrid += 1
+            },
+            Error(Unsupported(Celt)) => {
+                celt += 1
+            },
+            Error(_) => return Error("packet decode failed"),
+        }
+        packets += 1
+        at += size
+    }
+    if packets == 0 {
+        return Error("empty vector")
+    }
+    let base = "decoded_\(number)_\(layout)"
+    if silk + hybrid + celt != 0 {
+        let _ = stdout.write(
+            out, "UNSUPPORTED testvector\(number) \(layout) packets=\(packets) samples=\(frames) SILK=\(silk) Hybrid=\(hybrid) CELT=\(celt)\n",
+        )
+        let duration = "\(frames)\n"
+        let Ok(()) = std.file.write(d, "\(base).unsupported", string.as_bytes(duration)) else {
+            return Error("could not write unsupported status")
+        }
+    } else {
+        let Ok(()) = std.file.write(d, "\(base).pcm", output) else {
+            return Error("could not write decoded PCM")
+        }
+    }
+    Ok(())
+}
+
+pub fn main(d: Dir, out: Stdout) -> Result[(), String] waits {
+    for n in 1u64 .. 13 {
+        let number = if n < 10 {
+            "0\(n)"
+        } else {
+            "\(n)"
+        }
+        let mut data: Bytes = list.new()
+        let Ok(()) = std.file.read(d, mut data, "testvector\(number).bit") else {
+            return Error("could not read testvector\(number).bit")
+        }
+        run(d, out, number, data, Mono)?
+        run(d, out, number, data, Stereo)?
+    }
+    Ok(())
+}
