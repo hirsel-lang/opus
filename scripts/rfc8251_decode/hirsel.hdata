@@ -8,7 +8,7 @@ pkg_v1.Package(
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         (
             "opus_native",
-            Path(package: "hirsel.ai/opus_native", major: 1, path: "..", authority: []),
+            Path(package: "hirsel.ai/opus_native", major: 1, path: "..", authority: [Foreign]),
         ),
     ],
     build: Some(Build(root_limit: Some(134217728))),
