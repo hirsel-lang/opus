@@ -1,16 +1,17 @@
 pkg_v1.Workspace(
-    members: ["rfc8251", "check", "bench", "worker"],
+    members: ["rfc8251", "check", "bench", "worker", "encode_check"],
     root_package: Some(Package(
         name: "hirsel.ai/opus",
         version: "0.1.0",
         min_hirsel: "0.5.0",
-        description: Some("Native Opus SILK, CELT and hybrid decoding in Hirsel."),
+        description: Some("Native Opus decoding and 48 kHz mono CELT encoding in Hirsel."),
         charge: ChargeV1,
         sources: [
             ("opus.hirsel", "opus"),
             ("transition.hirsel", "opus"),
             ("packet.hirsel", "opus"),
             ("entropy.hirsel", "entropy"),
+            ("range_writer.hirsel", "entropy"),
             ("silk.hirsel", "silk"),
             ("silk_loss.hirsel", "silk"),
             ("silk_indices.hirsel", "silk"),
@@ -25,6 +26,8 @@ pkg_v1.Workspace(
             ("bands.hirsel", "opus"),
             ("synthesis.hirsel", "opus"),
             ("celt.hirsel", "opus"),
+            ("encoder.hirsel", "opus"),
+            ("encode_bands.hirsel", "opus"),
             ("celt_loss.hirsel", "opus"),
         ],
         dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],

@@ -110,15 +110,19 @@ pkg fn tell(d: Decoder) -> u64 noalloc {
 const CORRECTION: Inline[u64, 8] = [35733, 38967, 42495, 46340, 50535, 55109, 60097, 65535]
 
 pkg fn tell_frac(d: Decoder) -> u64 noalloc {
-    let bits = ilog(d.width)
-    let r = d.width >> (bits - 16)
+    fractional_bits(d.total_bits, d.width)
+}
+
+fn fractional_bits(total_bits: u64, width: u64) -> u64 noalloc {
+    let bits = ilog(width)
+    let r = width >> (bits - 16)
     let bucket = (r >> 12) - 8
     let extra = if r > CORRECTION[bucket] {
         1u64
     } else {
         0u64
     }
-    (d.total_bits - bits) * 8 - bucket - extra
+    (total_bits - bits) * 8 - bucket - extra
 }
 
 // Models supply a positive total up to 65536, and update with the interval

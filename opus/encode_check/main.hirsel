@@ -1,0 +1,88 @@
+//! Offline encoder interop. Fixed-size records for the mono CELT profile.
+pub fn main(dir: Dir, argv: Args, out: Stdout) -> Result[(), String] waits {
+    if args.len(argv) != 0 {
+        if args.len(argv) == 1 && args.get(argv, 0) == Some("--decode") {
+            return decode_packets(dir, out)
+        }
+        return Error("expected --decode or no arguments")
+    }
+    let mut input: Bytes = list.new()
+    let Ok(()) = std.file.read(dir, mut input, "input.pcm") else {
+        return Error("missing mono 48 kHz signed 16-bit input.pcm")
+    }
+    let frames = list.len(input) / 1920
+    if frames == 0 || frames > 8192 || frames * 1920 != list.len(input) {
+        return Error("expected 1 to 8192 complete PCM frames")
+    }
+    let mut state = opus.encoder()
+    let mut work = opus.encode_scratch()
+    let mut pcm: List[f32] = list.with_capacity(960)
+    list.fill(mut pcm, 960, 0.0)
+    let mut packet: Bytes = list.with_capacity(80)
+    list.fill(mut packet, 80, 0)
+    let mut packets: Bytes = list.with_capacity(frames * 80)
+    let mut ranges: Bytes = list.with_capacity(frames * 4)
+    let measured = bound bytes 0 {
+        for j in 0u64 .. frames {
+            for i in 0u64 .. 960 {
+                let x: i16 = list.word_le(input, 1920 * j + 2 * i)
+                let v: f32 = float.from_int(x)
+                let _ = list.set(mut pcm, i, v / 32768.0)
+            }
+            assert(opus.encode(mut state, mut work, pcm, mut packet) == Ok(80))
+            list.extend(mut packets, packet)
+            let range: u32 = int.narrow(opus.encoder_range(state))
+            list.put_word_le(mut ranges, range)
+        }
+    }
+    let _ = result.unwrap(measured)
+    let Ok(()) = std.file.write(dir, "packets.bin", packets) else {
+        return Error("could not write packets")
+    }
+    let Ok(()) = std.file.write(dir, "ranges.bin", ranges) else {
+        return Error("could not write ranges")
+    }
+    let _ = stdout.write(out, "encoded frames=\(frames) funded_bytes=0\n")
+    Ok(())
+}
+
+fn decode_packets(dir: Dir, out: Stdout) -> Result[(), String] waits {
+    let mut packets: Bytes = list.new()
+    let mut ranges: Bytes = list.new()
+    let Ok(()) = std.file.read(dir, mut packets, "packets.bin") else {
+        return Error("missing packets.bin")
+    }
+    let Ok(()) = std.file.read(dir, mut ranges, "ranges.bin") else {
+        return Error("missing ranges.bin")
+    }
+    let frames = list.len(packets) / 80
+    if frames == 0
+        || frames > 8192
+        || frames * 80 != list.len(packets)
+        || frames * 4 != list.len(ranges) {
+        return Error("invalid frame or range count")
+    }
+    let mut state = opus.decoder(Mono)
+    let mut work = opus.scratch()
+    let mut pcm: List[f32] = list.with_capacity(960)
+    list.fill(mut pcm, 960, 0.0)
+    let mut samples: Bytes = list.with_capacity(frames * 3840)
+    for j in 0u64 .. frames {
+        let frame = list.slice(packets, j * 80, j * 80 + 80)
+        let measured = bound bytes 0 {
+            assert(opus.decode(mut state, mut work, frame, mut pcm) == Ok(960))
+            let range: u32 = list.word_le(ranges, j * 4)
+            assert(opus.final_range(state) == int.widen(range))
+            for i in 0u64 .. 960 {
+                assert(float.lt(float.abs(pcm[i]), 3.4028234e38f32))
+                list.put_word_le(mut samples, float.to_bits32(pcm[i]))
+            }
+        }
+        let _ = result.unwrap(measured)
+    }
+    let Ok(()) = std.file.write(dir, "native.f32", samples) else {
+        return Error("could not write native audio")
+    }
+    let _ = stdout.write(out, "decoded frames=\(frames) ranges=\(frames)\n")
+    Ok(())
+}

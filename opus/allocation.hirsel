@@ -32,12 +32,9 @@
 fn boosts(mut e: entropy.Decoder, mut f: Frame) noalloc {
     let mut budget = signed(8 * f.budget)
     let mut logp = 6u64
-    let row = 21 * (2 * f.lm + f.channels - 1)
+    limits(mut f)
     for i in f.start .. f.end {
-        let n = signed(f.m * width(i))
-        let size = n * signed(f.channels)
-        f.cap[i] = (CAP[row + i] + 64) * size / 4
-        f.threshold[i] = order.max(signed(8 * f.channels), 3 * n / 2)
+        let size = signed(f.m * width(i) * f.channels)
         let step = order.min(8 * size, order.max(48i64, size))
         let mut p = logp
         while signed(entropy.tell_frac(e) + 8 * p) < budget && f.boost[i] < f.cap[i] {
@@ -57,6 +54,20 @@ fn boosts(mut e: entropy.Decoder, mut f: Frame) noalloc {
     } else {
         5i64
     }
+    apply_trim(mut f, tilt)
+}
+
+fn limits(mut f: Frame) noalloc {
+    let row = 21 * (2 * f.lm + f.channels - 1)
+    for i in f.start .. f.end {
+        let n = signed(f.m * width(i))
+        let size = n * signed(f.channels)
+        f.cap[i] = (CAP[row + i] + 64) * size / 4
+        f.threshold[i] = order.max(signed(8 * f.channels), 3 * n / 2)
+    }
+}
+
+fn apply_trim(mut f: Frame, tilt: i64) noalloc {
     for i in f.start .. f.end {
         let n = f.m * width(i)
         f.trim[i] = (signed(f.channels * n * (f.end - i - 1)) * (tilt - 5 - signed(f.lm))) >> 3
@@ -164,9 +175,16 @@ fn fine_bits(mut f: Frame) noalloc {
     }
 }
 
-fn allocate(mut e: entropy.Decoder, mut f: Frame) noalloc {
-    boosts(mut e, mut f)
-    let mut total = signed(int.saturating_sub(f.budget * 8, entropy.tell_frac(e) + 1))
+type Allocation {
+    total: i64,
+    used: i64,
+    skip: i64,
+    intensity: i64,
+    dual: i64
+}
+
+fn distribution(mut f: Frame, tell: u64) -> Allocation noalloc {
+    let mut total = signed(int.saturating_sub(f.budget * 8, tell + 1))
     if f.transient && f.lm >= 2 && total >= signed(8 * (f.lm + 2)) {
         f.reserve = 8
         total -= 8
@@ -205,49 +223,73 @@ fn allocate(mut e: entropy.Decoder, mut f: Frame) noalloc {
         }
         step /= 2
     }
-    let mut used = interpolate(mut f, low, frac)
-    let floor = signed(8 * f.channels)
+    let used = interpolate(mut f, low, frac)
     f.coded = f.end
+    Allocation(total: total, used: used, skip: skip, intensity: intensity, dual: dual)
+}
+
+// Drop bands below the threshold until the bitstream has an explicit
+// skip decision. An encoder can keep this first eligible band.
+fn next_skip(mut f: Frame, mut a: Allocation, drop: bool) -> bool noalloc {
+    let floor = signed(8 * f.channels)
+    let mut explicit = drop
     loop {
         let j = f.coded - 1
         if j == f.start || f.boost[j] > 0 {
-            total += skip
-            break
+            a.total += a.skip
+            return false
         }
-        let left = total - used
+        let left = a.total - a.used
         let span = signed(EDGE[f.coded] - EDGE[f.start])
         let rem = order.max(0i64, left % span - signed(EDGE[j] - EDGE[f.start]))
         let mut band = f.bits[j] + left / span * signed(width(j)) + rem
         if band >= order.max(f.threshold[j], floor + 8) {
-            if entropy.bit_logp(mut e, 1) {
-                break
+            if !explicit {
+                return true
             }
-            used += 8
+            explicit = false
+            a.used += 8
             band -= 8
         }
-        used -= f.bits[j] + intensity
-        if intensity > 0 {
-            intensity = LOG_FRAC[j - f.start]
+        a.used -= f.bits[j] + a.intensity
+        if a.intensity > 0 {
+            a.intensity = LOG_FRAC[j - f.start]
         }
         f.bits[j] = if band >= floor {
             floor
         } else {
             0
         }
-        used += intensity + f.bits[j]
+        a.used += a.intensity + f.bits[j]
         f.coded -= 1
     }
-    if intensity > 0 {
+}
+
+fn allocate(mut e: entropy.Decoder, mut f: Frame) noalloc {
+    boosts(mut e, mut f)
+    let mut a = distribution(mut f, entropy.tell_frac(e))
+    let mut drop = false
+    while next_skip(mut f, mut a, drop) {
+        if entropy.bit_logp(mut e, 1) {
+            break
+        }
+        drop = true
+    }
+    if a.intensity > 0 {
         f.intensity = f.start + entropy.uniform(mut e, f.coded + 1 - f.start)
     }
     if f.intensity <= f.start {
-        total += dual
-    } else if dual > 0 {
+        a.total += a.dual
+    } else if a.dual > 0 {
         f.dual = entropy.bit_logp(mut e, 1)
     }
+    distribute_remaining(mut f, a.total - a.used)
+}
+
+fn distribute_remaining(mut f: Frame, remaining: i64) noalloc {
     let span = signed(EDGE[f.coded] - EDGE[f.start])
-    let per = (total - used) / span
-    let mut rem = (total - used) % span
+    let per = remaining / span
+    let mut rem = remaining % span
     for j in f.start .. f.coded {
         let w = signed(width(j))
         let extra = order.min(w, rem)

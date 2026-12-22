@@ -1,0 +1,28 @@
+//! Offline, staged alongside an unchanged copy of the contained decoder.
+pub fn main(f: Foreign[opus_native.Opus], dir: Dir, out: Stdout) -> Result[(), String] waits {
+    let mut packets: Bytes = list.new()
+    let Ok(()) = std.file.read(dir, mut packets, "packets.bin") else {
+        return Error("missing packets.bin")
+    }
+    let frames = list.len(packets) / 80
+    if frames == 0 || frames > 8192 || frames * 80 != list.len(packets) {
+        return Error("expected 1 to 8192 complete packets")
+    }
+    let mut d = result.unwrap(opus_native.decoder(f, Mono))
+    let mut pcm: Bytes = list.new()
+    list.fill(mut pcm, 3840, 0)
+    let mut samples: Bytes = list.with_capacity(frames * 3840)
+    for i in 0u64 .. frames {
+        let packet = list.slice(packets, 80 * i, 80 * i + 80)
+        let measured = bound bytes 0 {
+            result.unwrap(opus_native.decode_view_f32(mut d, Some(packet), mut pcm))
+        }
+        assert(result.unwrap(measured) == 960)
+        list.extend(mut samples, pcm)
+    }
+    let Ok(()) = std.file.write(dir, "contained.f32", samples) else {
+        return Error("could not write contained audio")
+    }
+    let _ = stdout.write(out, "contained frames=\(frames)\n")
+    Ok(())
+}

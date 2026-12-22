@@ -1,0 +1,307 @@
+// Copyright (c) 2007-2008 CSIRO
+// Copyright (c) 2007-2008 Xiph.Org Foundation
+// Written by Jean-Marc Valin
+// Copyright (c) 2007-2010 Xiph.Org Foundation
+// Copyright (c) 2008 Gregory Maxwell
+// Written by Jean-Marc Valin and Gregory Maxwell
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+//
+// - Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//
+// - Redistributions in binary form must reproduce the above copyright
+// notice, this list of conditions and the following disclaimer in the
+// documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+// OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+// PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+// LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+// NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+pub const ENCODE_SAMPLES: u64 = 960
+
+pub const ENCODE_BYTES: u64 = 80
+
+pub const ENCODE_LOOKAHEAD: u64 = 120
+
+/// 48 kHz mono CELT, one 20 ms frame per 80-byte CBR packet.
+pub opaque type Encoder {
+    previous: f32,
+    overlap: Inline[f32, 120],
+    range: u64
+}
+
+pub opaque type EncodeScratch {
+    t: Transform,
+    samples: Inline[f32, 1080],
+    error: Inline[f32, 21],
+    y: Inline[u64, 176],
+    row: Inline[u64, 130],
+    left: i64,
+    writer: entropy.Writer
+}
+
+pub type EncodeError: key = FrameSize | PacketCapacity | InvalidSample | BudgetExceeded
+
+pub fn encoder() -> Encoder noalloc {
+    Encoder(previous: 0.0, overlap: [0.0; 120], range: 0)
+}
+
+pub fn reset_encoder(mut state: Encoder) noalloc {
+    state = encoder()
+}
+
+pub fn encode_scratch() -> EncodeScratch noalloc {
+    let mut t = transform()
+    phase(mut t, 960)
+    EncodeScratch(
+        t: t,
+        samples: [0.0; 1080],
+        error: [0.0; 21],
+        y: [0; 176],
+        row: [0; 130],
+        left: 0,
+        writer: entropy.writer(),
+    )
+}
+
+pub fn encoder_range(state: Encoder) -> u64 noalloc {
+    state.range
+}
+
+// Transpose the synthesis window and the two rotations in inverse().
+// The conjugated FFT reuses the 480-point decoder butterflies. The
+// window covers 120 previous samples and 960 from the current input.
+fn analyze(mut t: Transform, x: Inline[f32, 1080]) noalloc {
+    for i in 0u64 .. 60 {
+        t.time[119 - i] = WINDOW[119 - i] * x[119 - i] - WINDOW[i] * x[i]
+        t.time[960 + i] = WINDOW[119 - i] * x[960 + i] + WINDOW[i] * x[1079 - i]
+    }
+    for i in 120u64 .. 960 {
+        t.time[i] = x[i]
+    }
+    for group in 0u64 .. 15 {
+        let base = group / 3 + 5 * (group % 3)
+        for j in 0u64 .. 32 {
+            let i = group * 32 + j
+            let a = t.time[60 + 2 * i]
+            let b = t.time[1019 - 2 * i]
+            let c = t.phase[2 * i]
+            let sn = t.phase[2 * i + 1]
+            let p = 2 * (base + 15 * REVERSE[j])
+            t.z[p] = sn * a - c * b
+            t.z[p + 1] = -(c * a + sn * b)
+        }
+    }
+    fft(mut t, 480)
+    for i in 0u64 .. 480 {
+        let a = t.z[2 * i]
+        let b = -t.z[2 * i + 1]
+        let c = t.phase[2 * i]
+        let sn = t.phase[2 * i + 1]
+        t.freq[2 * i] = (c * a + sn * b) / 480.0
+        t.freq[959 - 2 * i] = (c * b - sn * a) / 480.0
+    }
+}
+
+fn magnitude(t: Transform, at: u64, n: u64) -> f32 noalloc {
+    let mut power = 0.0f32
+    for j in at .. at + n {
+        power += t.freq[j] * t.freq[j]
+    }
+    float.sqrt(power)
+}
+
+fn nearest(v: f32) -> i64 noalloc {
+    result.unwrap(float.to_int(float.round(float.widen(v))))
+}
+
+// Invert the triangular tails of the decoder's signed Laplace model.
+// At the finite alphabet edge code the nearest representable value.
+fn put_energy(mut w: entropy.Writer, value: i64, zero: u64, decay: u64) -> i64 noalloc {
+    if value == 0 {
+        entropy.interval(mut w, 0, zero, 32768)
+        return 0
+    }
+    let mut low = zero
+    let mut mass = ((32736 - zero) * (16384 - decay) >> 15) + 1
+    let mut x = 1i64
+    while x < order.max(value, -value) && low + 2 * mass < 32768 {
+        low += 2 * mass
+        mass = ((mass - 1) * decay >> 14) + 1
+        x += 1
+    }
+    if value > 0 && low + mass < 32768 {
+        low += mass
+    } else {
+        x = -x
+    }
+    entropy.interval(mut w, low, order.min(32768u64, low + mass), 32768)
+    x
+}
+
+// Estimate remaining log amplitude after the default allocation, then
+// move at most 120 bits towards the loudest residuals. The first 17
+// bands all have a six-bit boost quantum for this mono frame size.
+fn choose_boosts(mut writer: entropy.Writer, mut f: Frame, mut score: Inline[f32, 21]) noalloc {
+    for i in 0u64 .. 17 {
+        score[i] -= real(index(f.bits[i])) / real(64 * width(i))
+    }
+    for pass in 0u64 .. 20 {
+        let mut best = 17u64
+        let mut level = -8.0f32
+        for i in 0u64 .. 17 {
+            if f.bits[i] + f.boost[i] + 48 <= f.cap[i] && float.lt(level, score[i]) {
+                best = i
+                level = score[i]
+            }
+        }
+        if best == 17 {
+            break
+        }
+        f.boost[best] += 48
+        score[best] -= 6.0 / real(8 * width(best))
+    }
+    let mut logp = 6u64
+    for i in 0u64 .. 21 {
+        let mut p = logp
+        for j in 0u64 .. index(f.boost[i]) / 48 {
+            entropy.put_bit(mut writer, true, p)
+            p = 1
+        }
+        if f.boost[i] < f.cap[i] {
+            entropy.put_bit(mut writer, false, p)
+        }
+        if f.boost[i] > 0 {
+            logp = order.max(2u64, logp - 1)
+        }
+    }
+}
+
+// Use long blocks and intra energy prediction. Disable the pitch filter,
+// TF switches and spreading. Even 21 maximum-cost coarse symbols leave
+// room for the entire header in this fixed 632-bit payload.
+fn encode_header(mut w: EncodeScratch, mut f: Frame) noalloc {
+    entropy.put_bit(mut w.writer, false, 15)
+    entropy.put_bit(mut w.writer, false, 1)
+    entropy.put_bit(mut w.writer, false, 3)
+    entropy.put_bit(mut w.writer, true, 3)
+    let mut priority: Inline[f32, 21] = [0.0; 21]
+    let mut prev = 0.0f32
+    for i in 0u64 .. 21 {
+        let amplitude = magnitude(w.t, 8 * EDGE[i], 8 * width(i))
+        let level = std.float.log2_f32(std.float.max_f32(0.000001, amplitude))
+        let target = level - MEAN[i]
+        // Approximate de-emphasis gain at the center of the band.
+        let angle = real(EDGE[i] + EDGE[i + 1]) * 0.01308996939
+        let inverse = 1.7225f32 - 1.7 * std.float.cos_f32(angle)
+        priority[i] = level - 0.5 * std.float.log2_f32(real(8 * width(i)) * inverse)
+        let delta = std.float.max_f32(-28.0, target) - prev
+        let model = 294 + 2 * i
+        let symbol = put_energy(
+            mut w.writer,
+            nearest(delta),
+            ENERGY_MODEL[model] * 128,
+            ENERGY_MODEL[model + 1] * 64,
+        )
+        let q: f32 = float.from_int(symbol)
+        w.error[i] = delta - q
+        prev = prev + q - (4915.0f32 / 32768.0) * q
+    }
+    entropy.put_bit(mut w.writer, false, 4)
+    for i in 1u64 .. 21 {
+        entropy.put_bit(mut w.writer, false, 5)
+    }
+    entropy.interval(mut w.writer, 0, 7, 32)
+    limits(mut f)
+    apply_trim(mut f, 5)
+    // Estimate the allocation with four bits for the unboosted flags
+    // and trim. Recompute with the exact cost after writing both.
+    let _ = distribution(mut f, entropy.fractional(w.writer) + 32)
+    choose_boosts(mut w.writer, mut f, mut priority)
+    entropy.interval(mut w.writer, 41, 87, 128)
+    let mut a = distribution(mut f, entropy.fractional(w.writer))
+    if next_skip(mut f, mut a, false) {
+        entropy.put_bit(mut w.writer, true, 1)
+    }
+    distribute_remaining(mut f, a.total - a.used)
+    for i in 0u64 .. 21 {
+        let n = f.fine[i]
+        if n > 0 {
+            let count = 1u64 << n
+            let raw = nearest((w.error[i] + 0.5) * real(count) - 0.5)
+            let x = index(order.max(0i64, order.min(signed(count) - 1, raw)))
+            entropy.put_raw(mut w.writer, x, n)
+            w.error[i] -= (real(x) + 0.5) / real(count) - 0.5
+        }
+    }
+}
+
+fn finish_energy(mut w: EncodeScratch, f: Frame) noalloc {
+    for pass in 0u64 .. 2 {
+        for i in 0u64 .. 21 {
+            if entropy.written(w.writer) >= f.budget {
+                return
+            }
+            if f.fine[i] < 8 && flag(f.priority[i]) == pass {
+                entropy.put_raw(mut w.writer, flag(!float.lt(w.error[i], 0.0)), 1)
+            }
+        }
+    }
+}
+
+/// Supply exactly 960 finite samples in [-1,1] and at least 80 writable
+/// bytes. A refusal leaves stream state and the entire output unchanged.
+pub fn encode(
+    mut state: Encoder,
+    mut work: EncodeScratch,
+    pcm: List[f32],
+    mut packet: Bytes,
+) -> Result[u64, EncodeError] noalloc {
+    if list.len(pcm) != ENCODE_SAMPLES {
+        return Error(FrameSize)
+    }
+    if list.len(packet) < ENCODE_BYTES {
+        return Error(PacketCapacity)
+    }
+    for i in 0u64 .. 120 {
+        work.samples[i] = state.overlap[i]
+    }
+    let mut previous = state.previous
+    for i in 0u64 .. 960 {
+        let v = pcm[i]
+        // Removing the sign bit orders absolute values, including infinities and NaNs.
+        if (float.to_bits32(v) & 2147483647) > float.to_bits32(1.0f32) {
+            return Error(InvalidSample)
+        }
+        let x = v * 32768.0
+        work.samples[120 + i] = x - 0.850006103515625 * previous
+        previous = x
+    }
+    analyze(mut work.t, work.samples)
+    let mut f = frame_info(3, 0, 21, Mono, 79)
+    work.writer = entropy.writer()
+    encode_header(mut work, mut f)
+    encode_shapes(mut work, f)
+    finish_energy(mut work, f)
+    if !entropy.finish(mut work.writer, mut packet) {
+        return Error(BudgetExceeded)
+    }
+    let _ = list.set(mut packet, 0, 248)
+    state.previous = previous
+    for i in 0u64 .. 120 {
+        state.overlap[i] = work.samples[960 + i]
+    }
+    state.range = entropy.encoder_range(work.writer)
+    Ok(ENCODE_BYTES)
+}

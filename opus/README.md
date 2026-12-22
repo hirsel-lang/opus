@@ -1,11 +1,49 @@
 # hirsel.ai/opus
 
-Native Hirsel Opus decoding for [RFC 6716](https://www.rfc-editor.org/rfc/rfc6716)
+Native Hirsel Opus for [RFC 6716](https://www.rfc-editor.org/rfc/rfc6716)
 with [RFC 8251](https://www.rfc-editor.org/rfc/rfc8251). This workspace has no
 foreign bindings. It decodes SILK, hybrid and CELT packets to 48 kHz
 mono or stereo, including mode and bandwidth changes, DTX, packet loss
-concealment and in-band FEC. Encoding and DRED are outside this decoder.
+concealment and in-band FEC. The first encoder profile produces mono
+CELT packets at 32 kbit/s. DRED is outside this package.
 Keep live packets on the contained packages.
+
+## Encoding 20 ms of mono audio
+
+Create one encoder per stream and one scratch area for each concurrent
+call. Allocate the input and packet buffers once. Each call consumes
+exactly 960 finite samples in [-1, 1] at 48 kHz. The result is one
+80-byte Opus packet including its TOC, with 120 samples (2.5 ms) of
+lookahead. Keep consecutive frames in order to preserve the overlap.
+
+```hirsel
+let mut state = opus.encoder()
+let mut work = opus.encode_scratch()
+let mut packet: Bytes = list.with_capacity(opus.ENCODE_BYTES)
+list.fill(mut packet, opus.ENCODE_BYTES, 0)
+let bytes = opus.encode(mut state, mut work, pcm, mut packet)?
+```
+
+A successful call overwrites only the first `ENCODE_BYTES` bytes.
+`encoder_range(state)` returns the entropy range for comparison with
+the decoder. On error the encoder history, range and output are unchanged.
+`reset_encoder(mut state)` clears the overlap, input filter and range.
+Scratch can be reused across streams without resetting it.
+
+The encoder uses fullband CELT with a long MDCT, intra energy prediction,
+adaptive bit allocation and pyramid vector quantization. It emits ordinary
+CBR packets during silence. Encoder DTX, FEC, SILK, hybrid, transient
+switching, stereo and other rates or durations remain open.
+
+The hot call is grant-free and checked `noalloc`. State holds 120 overlap
+samples, one pre-emphasis sample and a range word. Scratch has 3,900
+transform floats, 1,080 window samples, 21 energy residuals, 176 pulse
+counts, a 130-entry ranking row and a 79-byte entropy buffer plus counters.
+These capacities exclude stack temporaries and the caller's PCM and packet.
+There is one 480-point FFT, at most 20 allocation boosts and 21 bands.
+Each split halves its dimension at most four times. Each leaf searches
+at most 128 pulses in at most 176 dimensions. See the [encoder checks](encode_check/README.md)
+for stock interoperability, reconstruction error and CPU measurements.
 
 ## Reading packets
 

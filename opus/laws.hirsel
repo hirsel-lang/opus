@@ -647,3 +647,121 @@ fn law_corrupt_corpus() {
     }
     assert(accepted == 7070 && checksum == 3640008791)
 }
+
+@test
+fn law_range_writer() {
+    let mut w = entropy.writer()
+    entropy.put_bit(mut w, true, 3)
+    entropy.interval(mut w, 128, 236, 256)
+    entropy.put_uniform(mut w, 250, 251)
+    entropy.put_raw(mut w, 791, 10)
+    entropy.put_uniform(mut w, 89999, 90000)
+    entropy.interval(mut w, 13, 35, 77)
+    entropy.put_raw(mut w, 11256099, 24)
+    entropy.put_uniform(mut w, 4206678307, 4294967295)
+    entropy.put_bit(mut w, false, 1)
+    assert(entropy.encoder_range(w) == 24000384)
+    assert(entropy.written(w) == 99 && entropy.fractional(w) == 788)
+    let mut data: Bytes = list.new()
+    list.fill(mut data, 80, 0)
+    assert(entropy.finish(mut w, mut data))
+    let mut d = entropy.start(list.slice(data, 1, 80))
+    assert(entropy.bit_logp(mut d, 3))
+    assert(entropy.icdf(mut d, b"\xb4\x80\x14\x00", 8) == 2)
+    assert(entropy.uniform(mut d, 251) == 250)
+    assert(entropy.raw(mut d, 10) == 791)
+    assert(entropy.uniform(mut d, 90000) == 89999)
+    let point = entropy.frequency(d, 77)
+    assert(point >= 13 && point < 35)
+    entropy.update(mut d, 13, 35, 77)
+    assert(entropy.raw(mut d, 24) == 11256099)
+    assert(entropy.uniform(mut d, 4294967295) == 4206678307)
+    assert(!entropy.bit_logp(mut d, 1))
+}
+
+@test
+fn law_encode_celt() {
+    let mut state = opus.encoder()
+    let mut w = opus.encode_scratch()
+    let mut d = opus.decoder(Mono)
+    let mut work = opus.scratch()
+    let mut pcm: List[f32] = list.new()
+    list.fill(mut pcm, 960, 0.0)
+    let mut out: List[f32] = list.new()
+    list.fill(mut out, 960, 0.0)
+    let mut packet: Bytes = list.new()
+    list.fill(mut packet, 81, 123)
+    let mut power = 0.0f32
+    let mut noise = 0.0f32
+    let funded = bound bytes 0 {
+        for j in 0u64 .. 8 {
+            for i in 0u64 .. 960 {
+                let t: f32 = float.from_int(960 * j + i)
+                let _ = list.set(mut pcm, i, 0.4 * std.float.sin_f32(t * 0.047))
+            }
+            assert(opus.encode(mut state, mut w, pcm, mut packet) == Ok(80))
+            assert(packet[0] == 248 && packet[80] == 123)
+            assert(opus.decode(mut d, mut work, list.slice(packet, 0, 80), mut out) == Ok(960))
+            assert(opus.final_range(d) == opus.encoder_range(state))
+            for i in 120u64 .. 960 {
+                let x = pcm[i - 120]
+                let diff = x - out[i]
+                power += x * x
+                noise += diff * diff
+            }
+        }
+    }
+    let _ = result.unwrap(funded)
+    assert(float.lt(noise * 10.0, power))
+}
+
+@test
+fn law_encode_reset_and_refusal() {
+    let mut state = opus.encoder()
+    let mut work = opus.encode_scratch()
+    let mut input: List[f32] = list.new()
+    let mut packet: Bytes = list.new()
+    list.fill(mut packet, 79, 111)
+    assert(opus.encode(mut state, mut work, input, mut packet) == Error(FrameSize))
+    list.fill(mut input, opus.ENCODE_SAMPLES, 0.0)
+    assert(opus.encode(mut state, mut work, input, mut packet) == Error(PacketCapacity))
+    list.push(mut packet, 111)
+    assert(opus.encode(mut state, mut work, input, mut packet) == Ok(opus.ENCODE_BYTES))
+    let mut silence: Inline[u8, 80] = [0; 80]
+    for i in 0u64 .. 80 {
+        silence[i] = packet[i]
+    }
+    let range = opus.encoder_range(state)
+    assert(range != 0)
+    let invalid: Inline[u32, 4] = [2143289344, 2139095040, 4286578688, 1065353217]
+    for j in 0u64 .. 4 {
+        let _ = list.set(mut input, 0, 1.0)
+        let _ = list.set(mut input, 950, -1.0)
+        let _ = list.set(mut input, 959, float.from_bits32(invalid[j]))
+        assert(opus.encode(mut state, mut work, input, mut packet) == Error(InvalidSample))
+        assert(opus.encoder_range(state) == range)
+        for i in 0u64 .. 80 {
+            assert(packet[i] == silence[i])
+        }
+    }
+    let _ = list.set(mut input, 959, 1.0)
+    assert(opus.encode(mut state, mut work, input, mut packet) == Ok(80))
+    let mut impulse: Inline[u8, 80] = [0; 80]
+    for i in 0u64 .. 80 {
+        impulse[i] = packet[i]
+    }
+    opus.reset_encoder(mut state)
+    assert(opus.encoder_range(state) == 0)
+    assert(opus.encode(mut state, mut work, input, mut packet) == Ok(80))
+    for i in 0u64 .. 80 {
+        assert(packet[i] == impulse[i])
+    }
+    opus.reset_encoder(mut state)
+    for i in 0u64 .. 960 {
+        let _ = list.set(mut input, i, 0.0)
+    }
+    assert(opus.encode(mut state, mut work, input, mut packet) == Ok(80))
+    for i in 0u64 .. 80 {
+        assert(packet[i] == silence[i])
+    }
+}

@@ -1,0 +1,174 @@
+// Copyright (c) 2007-2008 CSIRO
+// Copyright (c) 2007-2009 Xiph.Org Foundation
+// Copyright (c) 2008-2009 Gregory Maxwell
+// Written by Jean-Marc Valin and Gregory Maxwell
+// Copyright (c) 2007-2009 Timothy B. Terriberry
+// Written by Timothy B. Terriberry and Jean-Marc Valin
+// Copyright (c) 2002-2008 Jean-Marc Valin
+// Written by Jean-Marc Valin
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+//
+// - Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//
+// - Redistributions in binary form must reproduce the above copyright
+// notice, this list of conditions and the following disclaimer in the
+// documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+// OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+// PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+// LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+// NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+// Search the signed L1 sphere by adding the pulse which maximizes the
+// squared cosine with the input. The sign of a component never changes.
+// Compare ratios by cross multiplication to avoid a divide per candidate.
+fn quantize(mut w: EncodeScratch, at: u64, n: u64, count: u64) noalloc {
+    for j in 0u64 .. n {
+        w.y[j] = 0
+    }
+    let mut dot = 0.0f32
+    let mut norm = 0.0f32
+    for p in 0u64 .. count {
+        let mut best = 0u64
+        let mut num = -1.0f32
+        let mut den = 1.0f32
+        for j in 0u64 .. n {
+            let xy = dot + float.abs(w.t.freq[at + j])
+            let yy = norm + real(2 * w.y[j] + 1)
+            if float.lt(num * yy, xy * xy * den) {
+                best = j
+                num = xy * xy
+                den = yy
+            }
+        }
+        dot += float.abs(w.t.freq[at + best])
+        norm = den
+        w.y[best] += 1
+    }
+}
+
+// Build the same U(n,k) row used by pulses() in reverse dimension
+// order. Rank the suffix first and add the sign and magnitude offsets
+// of the next component. Only one 130-entry row is live.
+fn rank_pulses(mut w: EncodeScratch, at: u64, n: u64, count: u64) noalloc {
+    for i in 1u64 .. count + 2 {
+        w.row[i] = 1
+    }
+    let mut k = 0u64
+    let mut code = 0u64
+    for d in 0u64 .. n {
+        let j = n - 1 - d
+        if d > 0 {
+            let mut previous = 1u64
+            for i in 2u64 .. count + 2 {
+                let old = w.row[i]
+                w.row[i] += previous + w.row[i - 1]
+                previous = old
+            }
+        }
+        code += w.row[k]
+        k += w.y[j]
+        if w.y[j] != 0 && float.lt(w.t.freq[at + j], 0.0) {
+            code += w.row[k + 1]
+        }
+    }
+    entropy.put_uniform(mut w.writer, code, w.row[k] + w.row[k + 1])
+}
+
+fn put_angle(mut w: EncodeScratch, at: u64, half: u64, q: u64) -> u64 noalloc {
+    if q == 1 {
+        return 0
+    }
+    let a = magnitude(w.t, at, half)
+    let b = magnitude(w.t, at + half, half)
+    let theta = if float.eq(a + b, 0.0) {
+        0.7853981634f32
+    } else {
+        std.float.atan2_f32(b, a)
+    }
+    let x = order.min(q, index(nearest(theta * real(q) * 0.63661977237)))
+    let mut low = 0u64
+    for i in 0u64 .. x {
+        low += 1 + order.min(i, q - i)
+    }
+    let total = (q / 2 + 1) * (q / 2 + 1)
+    entropy.interval(mut w.writer, low, low + 1 + order.min(x, q - x), total)
+    x * 16384 / q
+}
+
+fn encode_partition(mut w: EncodeScratch, band: u64, at: u64, n: u64, bits: i64, lm: i64) noalloc {
+    let base = index(CACHE[index(lm + 1) * 21 + band])
+    if lm < 0 || n <= 2 || bits <= signed(COST[base + COST[base]]) + 12 {
+        let q = pulse_index(base, bits, w.left)
+        w.left -= cost(base, q)
+        if q > 0 {
+            let count = if q < 8 {
+                q
+            } else {
+                (8 + q % 8) << (q / 8 - 1)
+            }
+            quantize(mut w, at, n, count)
+            rank_pulses(mut w, at, n, count)
+        }
+        return
+    }
+    let half = n / 2
+    let before = entropy.fractional(w.writer)
+    let q = resolution(half, bits, LOG_N[band] + (lm - 1) * 8, false)
+    let a = put_angle(mut w, at, half, q)
+    let spent = signed(entropy.fractional(w.writer) - before)
+    w.left -= spent
+    let delta = if a == 0 {
+        -16384i64
+    } else if a == 16384 {
+        16384i64
+    } else {
+        frac_mul(
+            signed((half - 1) * 128),
+            log_component(cosine_q15(16384 - a)) - log_component(cosine_q15(a)),
+        )
+    }
+    let available = bits - spent
+    let mut mid = order.max(0i64, order.min(available, (available - delta) / 2))
+    let mut side = available - mid
+    let left = w.left
+    if mid >= side {
+        encode_partition(mut w, band, at, half, mid, lm - 1)
+        if a != 0 {
+            side += order.max(0i64, mid - (left - w.left) - 24)
+        }
+        encode_partition(mut w, band, at + half, half, side, lm - 1)
+    } else {
+        encode_partition(mut w, band, at + half, half, side, lm - 1)
+        if a != 16384 {
+            mid += order.max(0i64, side - (left - w.left) - 24)
+        }
+        encode_partition(mut w, band, at, half, mid, lm - 1)
+    }
+}
+
+fn encode_shapes(mut w: EncodeScratch, f: Frame) noalloc {
+    let mut balance = f.balance
+    for i in 0u64 .. f.coded {
+        let tell = signed(entropy.fractional(w.writer))
+        if i != 0 {
+            balance -= tell
+        }
+        w.left = signed(8 * f.budget) - tell - 1
+        let share = balance / signed(order.min(3u64, f.coded - i))
+        let bits = order.max(0i64, order.min(16383i64, order.min(w.left + 1, f.bits[i] + share)))
+        encode_partition(mut w, i, 8 * EDGE[i], 8 * width(i), bits, 3)
+        balance += f.bits[i] + tell
+    }
+}

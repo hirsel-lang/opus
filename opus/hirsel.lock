@@ -22,6 +22,13 @@ pkg_v1.Lock(
             ),
             edges: ["hirsel.ai/opus@0", "std@1"],
         )),
+        ("local/opus_encode_check@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "encode_check",
+            ),
+            edges: ["hirsel.ai/opus@0", "std@1"],
+        )),
         ("local/opus_rfc8251@1", LockRow(
             kind: Member(
                 version: "1.0.0",
