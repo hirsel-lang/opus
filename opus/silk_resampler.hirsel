@@ -82,16 +82,22 @@ fn stereo_mix(mut st: State, mut w: Work, n: u64, pred: Inline[i64, 2], stereo: 
     }
 }
 
+// Two cascades of three allpass sections, Q10, with 32-bit feedback.
+const ALLPASS: Inline[i64, 6] = [1746, 14986, 39083, 6854, 25769, 55542]
+
 fn upsample(mut r: Rate, sample: i64, phase: u64) -> i64 noalloc {
-    let coeff: Inline[i64, 6] = [1746, 14986, 39083, 6854, 25769, 55542]
-    let mut x = sample * 1024
-    for j in phase * 3 .. phase * 3 + 3 {
-        let v = ((x - r.allpass[j]) * coeff[j]) >> 16
-        let y = wrap(r.allpass[j] + v)
-        r.allpass[j] = wrap(x + v)
-        x = y
-    }
-    sat16(round_shift(x, 10))
+    let i = phase * 3
+    let x = sample * 1024
+    let v = ((x - r.allpass[i]) * ALLPASS[i]) >> 16
+    let y = wrap(r.allpass[i] + v)
+    r.allpass[i] = wrap(x + v)
+    let w = ((y - r.allpass[i + 1]) * ALLPASS[i + 1]) >> 16
+    let z = wrap(r.allpass[i + 1] + w)
+    r.allpass[i + 1] = wrap(y + w)
+    let u = ((z - r.allpass[i + 2]) * ALLPASS[i + 2]) >> 16
+    let value = wrap(r.allpass[i + 2] + u)
+    r.allpass[i + 2] = wrap(z + u)
+    sat16(round_shift(value, 10))
 }
 
 // All three input rates land on exact phases of the 12-phase FIR at 48 kHz.
@@ -129,15 +135,68 @@ fn resample(
     for i in 0u64 .. 8 {
         r.fir[i] = w.up[2 * f.n + i]
     }
+    // Three 48 kHz samples for each 16 kHz input. Adjacent outputs
+    // use phases 0, 8 and 4 and share a nine-sample window.
+    if f.khz == 16 {
+        for k in 0u64 .. f.take / 3 {
+            let j = 2 * k
+            let pos = at + 3 * k * stride
+            let x0 = w.up[j + 0]
+            let x1 = w.up[j + 1]
+            let x2 = w.up[j + 2]
+            let x3 = w.up[j + 3]
+            let x4 = w.up[j + 4]
+            let x5 = w.up[j + 5]
+            let x6 = w.up[j + 6]
+            let x7 = w.up[j + 7]
+            let x8 = w.up[j + 8]
+            let sum0 = x0 * RESAMPLER_FRAC_FIR_12[0]
+                + x1 * RESAMPLER_FRAC_FIR_12[1]
+                + x2 * RESAMPLER_FRAC_FIR_12[2]
+                + x3 * RESAMPLER_FRAC_FIR_12[3]
+                + x4 * RESAMPLER_FRAC_FIR_12[47]
+                + x5 * RESAMPLER_FRAC_FIR_12[46]
+                + x6 * RESAMPLER_FRAC_FIR_12[45]
+                + x7 * RESAMPLER_FRAC_FIR_12[44]
+            let scaled0: f32 = float.from_int(sat16(round_shift(wrap(sum0), 15)))
+            output[pos + 0 * stride] = scaled0 * 0.000030517578125
+            let sum1 = x0 * RESAMPLER_FRAC_FIR_12[32]
+                + x1 * RESAMPLER_FRAC_FIR_12[33]
+                + x2 * RESAMPLER_FRAC_FIR_12[34]
+                + x3 * RESAMPLER_FRAC_FIR_12[35]
+                + x4 * RESAMPLER_FRAC_FIR_12[15]
+                + x5 * RESAMPLER_FRAC_FIR_12[14]
+                + x6 * RESAMPLER_FRAC_FIR_12[13]
+                + x7 * RESAMPLER_FRAC_FIR_12[12]
+            let scaled1: f32 = float.from_int(sat16(round_shift(wrap(sum1), 15)))
+            output[pos + 1 * stride] = scaled1 * 0.000030517578125
+            let sum2 = x1 * RESAMPLER_FRAC_FIR_12[16]
+                + x2 * RESAMPLER_FRAC_FIR_12[17]
+                + x3 * RESAMPLER_FRAC_FIR_12[18]
+                + x4 * RESAMPLER_FRAC_FIR_12[19]
+                + x5 * RESAMPLER_FRAC_FIR_12[31]
+                + x6 * RESAMPLER_FRAC_FIR_12[30]
+                + x7 * RESAMPLER_FRAC_FIR_12[29]
+                + x8 * RESAMPLER_FRAC_FIR_12[28]
+            let scaled2: f32 = float.from_int(sat16(round_shift(wrap(sum2), 15)))
+            output[pos + 2 * stride] = scaled2 * 0.000030517578125
+        }
+        return
+    }
     for i in 0u64 .. f.take {
         let pos = i * (f.khz / 2)
         let j = pos / 12
         let phase = pos % 12
-        let mut sum = 0i64
-        for k in 0u64 .. 4 {
-            sum += w.up[j + k] * RESAMPLER_FRAC_FIR_12[phase * 4 + k]
-            sum += w.up[j + 7 - k] * RESAMPLER_FRAC_FIR_12[(11 - phase) * 4 + k]
-        }
+        let a = 4 * phase
+        let b = 44 - a
+        let sum = w.up[j] * RESAMPLER_FRAC_FIR_12[a]
+            + w.up[j + 1] * RESAMPLER_FRAC_FIR_12[a + 1]
+            + w.up[j + 2] * RESAMPLER_FRAC_FIR_12[a + 2]
+            + w.up[j + 3] * RESAMPLER_FRAC_FIR_12[a + 3]
+            + w.up[j + 4] * RESAMPLER_FRAC_FIR_12[b + 3]
+            + w.up[j + 5] * RESAMPLER_FRAC_FIR_12[b + 2]
+            + w.up[j + 6] * RESAMPLER_FRAC_FIR_12[b + 1]
+            + w.up[j + 7] * RESAMPLER_FRAC_FIR_12[b]
         let scaled: f32 = float.from_int(sat16(round_shift(wrap(sum), 15)))
         output[at + i * stride] = scaled / 32768.0
     }

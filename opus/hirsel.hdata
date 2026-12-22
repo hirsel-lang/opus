@@ -1,5 +1,5 @@
 pkg_v1.Workspace(
-    members: ["rfc8251", "check", "bench"],
+    members: ["rfc8251", "check", "bench", "worker"],
     root_package: Some(Package(
         name: "hirsel.ai/opus",
         version: "0.1.0",

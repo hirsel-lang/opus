@@ -53,4 +53,100 @@ All nine runs returned checksum 15137821009302. The funding check covers
 Hirsel allocations. It does not instrument the allocator inside WebAssembly.
 This sample measures decoder CPU on synthetic input. Wall-clock tails,
 real speech, one encoder plus six decoders, Apple silicon and listening
-remain unmeasured.
+were outside this first sample.
+
+## Optimization run on Linux x86-64 hardware
+
+The first sample above motivated a matched comparison. From the native
+workspace, capture the release profile separately from timed runs.
+
+```sh
+hirsel prof run bench --release --out opus.hprof
+hirsel prof top opus.hprof --limit 40
+hirsel prof costs opus.hprof --limit 80
+hirsel prof annotate opus.hprof hirsel.ai/opus@0/opus/fft --code
+```
+
+With kit `1cedc5c1`, the before and after runs collected 798 and 1,021
+user samples respectively with none lost. The table shows each function's
+share of sampled cycles in its own instructions. A removed helper's work
+can move into its caller. The percentages describe different totals.
+
+| Function | Before | After |
+| --- | ---: | ---: |
+| FFT | 26.83% | 16.62% |
+| Cosine lookup | 12.80% | removed |
+| Permutation | 4.92% | folded into inverse transform |
+| SILK synthesis | 6.76% | 11.80% |
+| Resampling | 6.18% | 5.77% |
+| Rewhitening | 3.79% | 4.18% |
+| History selection | 2.06% | removed |
+
+The cost report identified missed inlining at both FFT calls to
+`cosine` on the indexed table read. The disassembly also repeated
+`480 / span` inside the stage. Specializing the 5, 3 and 2 input stages
+lets each use direct roots and a short permutation table. SILK now
+stages contiguous predictor history in idle resampler storage. The
+16-to-48 kHz path shares input samples between its three FIR phases.
+
+On 22 December 2026 both native arms used this benchmark driver, release
+kit `644445ef5a110597f627c24c6eda8834fb5d4807`, and the same CPU 6 on
+an i9-13900. Before uses the library at `e00db630`. The two reference
+executables are unchanged from the first sample. The host ran concurrent
+Hirsel builds and tests at load average 14.90. Interleave three native
+pairs and two reference pairs, reversing order on the second pair.
+Use `taskset -c 6 perf stat -e task-clock,cpu_core/instructions/u,cpu_core/cycles/u`
+on each binary and divide process totals by 8,192.
+
+| Decoder | Median CPU µs/frame | Range µs/frame | Median user instructions/frame | Median user cycles/frame |
+| --- | ---: | ---: | ---: | ---: |
+| Native before | 125.0 | 115.9–127.0 | 2,170,343 | 453,369 |
+| Native after | 75.4 | 71.5–85.3 | 1,249,376 | 272,655 |
+| Contained opus_native | 36.8 | 34.4–39.2 | 495,969 | 131,719 |
+| Stock libopus | 22.5 | 22.2–22.7 | 316,664 | 82,515 |
+
+All ten runs returned checksum 15137821009302 and zero funded bytes
+or zero stock allocator calls. The matched native change removed 42.4%
+of user instructions and 39.9% of median user cycles. Different hosts,
+drivers and kits prevent attributing the entire change from the original
+222.6 µs to this patch. Native still takes about twice the contained
+decoder's CPU time on this input.
+
+## Six-stream decoder deadline
+
+Run `native-bench --deadline` on a quiet core. Each of 1,024 back-to-back
+blocks advances six mono histories by 960 samples each. For stream j
+and block i use packet (i + j) mod 8. In each 64-block period conceal
+slots 14–17, call recover before normal decoding at 19 and substitute
+the one-byte DTX packet `78` at 48–52. Charge both calls at slot 19.
+This exercises the FEC request path without assuming every packet has
+recovery data. The direct loop shares one scratch area and enforces
+zero funded bytes. It fails on any block taking 20 ms or longer.
+
+For the isolated measurement, start six [workers](../worker/README.md),
+each with its own scratch and one reset DTX request before timing. Use the
+same schedule via unbuffered pipes, serially writing one request and
+reading its entire 3,848-byte reply before the next. Include the timing
+driver, transport and process scheduling in the monotonic wall time.
+Linux used a 256 MiB data segment limit per child and pinned the driver
+and children to one logical CPU. Worker startup is outside this timing.
+
+| Platform | Direct mean / max ms | Isolated mean / max ms | Blocks ≥20 ms |
+| --- | ---: | ---: | ---: |
+| Linux x86-64 i9-13900, CPU 1 | 0.413 / 1.220 | 0.472 / 1.166 | 0 / 2,048 |
+| Linux x86-64 EPYC 7401P, CPU 1 | 0.800 / 2.407 | 1.198 / 4.145 | 0 / 2,048 |
+| macOS arm64 M4 Max VM | 0.423 / 1.153 | 0.614 / 1.218 | 0 / 2,048 |
+
+Each run made 6,240 timed calls with sample checksum 11573189093424.
+Isolated EPYC p50/p95/p99 were 1.100/1.919/2.251 ms. A second isolated
+VM run for percentiles gave 0.607/0.630/1.170 ms, mean 0.613 ms,
+maximum 1.204 ms and zero misses in another 1,024 blocks.
+
+These are headless smoke measurements. Both Linux hardware hosts ran
+concurrent Hirsel builds (load averages 7.32 and 13.29). The selected
+i9 CPU was idle at sampling. The EPYC sibling was 93% idle during
+measurement. The VM used kit `48cc8750` with SSH and system jobs at
+load below 1. The Linux hosts were shared. Repeat on quiet hardware,
+including physical Apple silicon, with the encoder and real speech
+before making a full game deadline claim. No mixer, device or listening
+test was involved.

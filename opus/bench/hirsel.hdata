@@ -9,5 +9,5 @@ pkg_v1.Package(
         ("opus", Path(package: "hirsel.ai/opus", major: 0, path: "..", authority: [])),
     ],
     build: Some(Build(root_limit: Some(134217728))),
-    program: Some(Program(grants: Some([Stdout]))),
+    program: Some(Program(grants: Some([Args, Clock, Stdout]))),
 )

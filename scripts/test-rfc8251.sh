@@ -94,7 +94,7 @@ if [ "$profile" = hirsel ]; then
     done
     mkdir -p "$stage/package"
     cp "$repo/opus/"*.hirsel "$repo/opus/hirsel.hdata" "$repo/opus/hirsel.lock" "$stage/package/"
-    for member in rfc8251 check bench; do
+    for member in rfc8251 check bench worker; do
         mkdir -p "$stage/package/$member"
         cp "$repo/opus/$member/"*.hirsel "$repo/opus/$member/hirsel.hdata" "$stage/package/$member/"
     done

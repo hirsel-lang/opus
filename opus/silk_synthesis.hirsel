@@ -70,14 +70,6 @@ fn unpack_excitation(mut w: Work, p: Parameters, n: u64) noalloc {
     }
 }
 
-fn past(ch: Channel, w: Work, base: u64, mem: u64, i: u64) -> i64 noalloc {
-    if i < mem {
-        ch.samples[i]
-    } else {
-        w.pcm[base + 2 + i - mem]
-    }
-}
-
 // History spans 20 ms. Even the longest lag (18 ms) leaves space for
 // the two lookbehind taps and the 10- or 16-sample LPC filter.
 fn rewhiten(
@@ -91,10 +83,20 @@ fn rewhiten(
     n: u64,
     inv: i64,
 ) noalloc {
-    for j in mem + start - lag - 2 .. mem + start {
-        let mut acc = past(ch, w, base, mem, j) * 4096
+    // The resampler is idle until both channels finish. Lay out the
+    // requested window contiguously so each tap needs only one load.
+    let first = mem + start - lag - 2
+    for i in first - n .. mem + start {
+        w.up[i] = if i < mem {
+            ch.samples[i]
+        } else {
+            w.pcm[base + 2 + i - mem]
+        }
+    }
+    for j in first .. mem + start {
+        let mut acc = w.up[j] * 4096
         for k in 0u64 .. n {
-            acc -= past(ch, w, base, mem, j - 1 - k) * a[k]
+            acc -= w.up[j - 1 - k] * a[k]
         }
         let residual = sat16(round_shift(wrap(acc), 12))
         w.pitch[j] = (residual * inv) >> 16

@@ -146,6 +146,8 @@ establish listening quality, isolation or playback deadlines.
 The [decoder checks](check/README.md) cover the Xiph prefix, padding,
 transition and loss cases and a deterministic corrupt corpus. The
 [CPU benchmark](bench/README.md) uses the same eight synthetic hybrid
-packets in each decoder. The native codec has no sandbox boundary
-equivalent to the contained modules. Test coverage alone cannot establish
-that equivalence.
+packets in each decoder. It also times six independent streams with
+concealment, FEC and DTX. The [offline worker](worker/README.md)
+runs one stream per sandboxed process for isolation tests on Linux and
+macOS. Calling the library directly shares the caller’s address space.
+Keep using the contained packages for live packets.

@@ -39,20 +39,6 @@ fn transform() -> Transform noalloc {
     Transform(freq: [0.0; 960], time: [0.0; 1020], phase: [0.0; 960], z: [0.0; 960])
 }
 
-fn cosine(i: u64) -> f32 noalloc {
-    let a = i % 480
-    if a <= 120 {
-        return COSINE[a]
-    }
-    if a <= 240 {
-        return -COSINE[240 - a]
-    }
-    if a <= 360 {
-        return -COSINE[a - 240]
-    }
-    COSINE[480 - a]
-}
-
 fn phase(mut t: Transform, n: u64) noalloc {
     let size: f64 = float.from_int(n)
     let step = 3.141592653589793 / size
@@ -69,72 +55,187 @@ fn phase(mut t: Transform, n: u64) noalloc {
     }
 }
 
-// CELT transform lengths factor as 5 * 3 * 2^k complex values.
-// The input permutation follows the same radix order as the butterflies.
-fn permute(i: u64, n: u64) -> u64 noalloc {
-    let mut span = n / 5
-    let mut at = i / span
-    span /= 3
-    at += 5 * ((i / span) % 3)
-    let mut step = 15u64
-    while span > 1 {
-        span /= 2
-        at += step * ((i / span) % 2)
-        step *= 2
-    }
-    at
-}
-
+// The first two stages always have 5 and 3 inputs. Each root is
+// indexed directly, keeping the same summation order for every output.
 fn fft(mut t: Transform, n: u64) noalloc {
-    let mut step = 1u64
-    while step < n {
-        let radix = if step == 1 {
-            5u64
-        } else if step == 5 {
-            3u64
-        } else {
-            2u64
-        }
-        let span = step * radix
-        let mut tmp: Inline[f32, 10] = [0.0; 10]
-        for group in 0u64 .. n / span {
-            for j in 0u64 .. step {
-                let base = group * span + j
-                for out in 0u64 .. radix {
-                    let unit = (480 / span) * (j + step * out)
-                    let mut a = t.z[2 * base]
-                    let mut b = t.z[2 * base + 1]
-                    for k in 1u64 .. radix {
-                        let p = 2 * (base + step * k)
-                        let c = cosine(unit * k)
-                        let sn = cosine(unit * k + 120)
-                        a += c * t.z[p] - sn * t.z[p + 1]
-                        b += sn * t.z[p] + c * t.z[p + 1]
-                    }
-                    tmp[2 * out] = a
-                    tmp[2 * out + 1] = b
-                }
-                for k in 0u64 .. radix {
-                    let p = 2 * (base + step * k)
-                    t.z[p] = tmp[2 * k]
-                    t.z[p + 1] = tmp[2 * k + 1]
-                }
+    let mut tmp: Inline[f32, 6] = [0.0; 6]
+    for group in 0u64 .. n / 5 {
+        let p = group * 10
+        // The first stage has the same four nontrivial roots in every
+        // group. The last two are conjugates of the first two.
+        let c = COSINE[96]
+        let sn = COSINE[216]
+        let d = COSINE[192]
+        let ds = COSINE[312]
+        let x0 = t.z[p + 0]
+        let y0 = t.z[p + 1]
+        let x1 = t.z[p + 2]
+        let y1 = t.z[p + 3]
+        let x2 = t.z[p + 4]
+        let y2 = t.z[p + 5]
+        let x3 = t.z[p + 6]
+        let y3 = t.z[p + 7]
+        let x4 = t.z[p + 8]
+        let y4 = t.z[p + 9]
+        t.z[p + 0] = x0 + x1 + x2 + x3 + x4
+        t.z[p + 1] = y0 + y1 + y2 + y3 + y4
+        t.z[
+            p + 2
+        ] = x0
+            + (c * x1 - (sn) * y1)
+            + (d * x2 - (ds) * y2)
+            + (d * x3 - (-ds) * y3)
+            + (c * x4 - (-sn) * y4)
+        t.z[
+            p + 3
+        ] = y0
+            + ((sn) * x1 + c * y1)
+            + ((ds) * x2 + d * y2)
+            + ((-ds) * x3 + d * y3)
+            + ((-sn) * x4 + c * y4)
+        t.z[
+            p + 4
+        ] = x0
+            + (d * x1 - (ds) * y1)
+            + (c * x2 - (-sn) * y2)
+            + (c * x3 - (sn) * y3)
+            + (d * x4 - (-ds) * y4)
+        t.z[
+            p + 5
+        ] = y0
+            + ((ds) * x1 + d * y1)
+            + ((-sn) * x2 + c * y2)
+            + ((sn) * x3 + c * y3)
+            + ((-ds) * x4 + d * y4)
+        t.z[
+            p + 6
+        ] = x0
+            + (d * x1 - (-ds) * y1)
+            + (c * x2 - (sn) * y2)
+            + (c * x3 - (-sn) * y3)
+            + (d * x4 - (ds) * y4)
+        t.z[
+            p + 7
+        ] = y0
+            + ((-ds) * x1 + d * y1)
+            + ((sn) * x2 + c * y2)
+            + ((-sn) * x3 + c * y3)
+            + ((ds) * x4 + d * y4)
+        t.z[
+            p + 8
+        ] = x0
+            + (c * x1 - (-sn) * y1)
+            + (d * x2 - (-ds) * y2)
+            + (d * x3 - (ds) * y3)
+            + (c * x4 - (sn) * y4)
+        t.z[
+            p + 9
+        ] = y0
+            + ((-sn) * x1 + c * y1)
+            + ((-ds) * x2 + d * y2)
+            + ((ds) * x3 + d * y3)
+            + ((sn) * x4 + c * y4)
+    }
+    for group in 0u64 .. n / 15 {
+        for j in 0u64 .. 5 {
+            let p = group * 30 + 2 * j
+            for out in 0u64 .. 3 {
+                let idx = (j + 5 * out) * 32
+                let k = (idx * 2) % 480
+                let c = COSINE[idx]
+                let sn = COSINE[idx + 120]
+                let d = COSINE[k]
+                let ds = COSINE[k + 120]
+                let a = t.z[p] + (c * t.z[p + 10] - sn * t.z[p + 11])
+                let b = t.z[p + 1] + (sn * t.z[p + 10] + c * t.z[p + 11])
+                tmp[2 * out] = a + (d * t.z[p + 20] - ds * t.z[p + 21])
+                tmp[2 * out + 1] = b + (ds * t.z[p + 20] + d * t.z[p + 21])
+            }
+            for k in 0u64 .. 3 {
+                t.z[p + 10 * k] = tmp[2 * k]
+                t.z[p + 10 * k + 1] = tmp[2 * k + 1]
             }
         }
-        step = span
+    }
+    // A radix-two butterfly needs just one complex multiplication.
+    let mut step = 15u64
+    while step < n {
+        let scale = 240 / step
+        for group in 0u64 .. n / (step * 2) {
+            for j in 0u64 .. step {
+                let p = 4 * step * group + 2 * j
+                let q = p + 2 * step
+                let c = COSINE[scale * j]
+                let sn = COSINE[scale * j + 120]
+                let a = t.z[p]
+                let b = t.z[p + 1]
+                let x = c * t.z[q] - sn * t.z[q + 1]
+                let y = sn * t.z[q] + c * t.z[q + 1]
+                t.z[p] = a + x
+                t.z[p + 1] = b + y
+                t.z[q] = a - x
+                t.z[q + 1] = b - y
+            }
+        }
+        step *= 2
     }
 }
+
+// Five reversed low bits cover every length from 60 through 480.
+const REVERSE: Inline[
+    u64,
+    32,
+] = [
+    0,
+    16,
+    8,
+    24,
+    4,
+    20,
+    12,
+    28,
+    2,
+    18,
+    10,
+    26,
+    6,
+    22,
+    14,
+    30,
+    1,
+    17,
+    9,
+    25,
+    5,
+    21,
+    13,
+    29,
+    3,
+    19,
+    11,
+    27,
+    7,
+    23,
+    15,
+    31,
+]
 
 fn inverse(mut t: Transform, n: u64, block: u64, stride: u64) noalloc {
     let at = block * n
-    for i in 0u64 .. n / 2 {
-        let a = t.freq[block + 2 * i * stride]
-        let b = t.freq[block + (n - 1 - 2 * i) * stride]
-        let c = t.phase[2 * i]
-        let sn = t.phase[2 * i + 1]
-        let p = 2 * permute(i, n / 2)
-        t.z[p] = a * c - b * sn
-        t.z[p + 1] = b * c + a * sn
+    let span = n / 30
+    let scale = 32 / span
+    for group in 0u64 .. 15 {
+        let base = group / 3 + 5 * (group % 3)
+        for j in 0u64 .. span {
+            let i = group * span + j
+            let a = t.freq[block + 2 * i * stride]
+            let b = t.freq[block + (n - 1 - 2 * i) * stride]
+            let c = t.phase[2 * i]
+            let sn = t.phase[2 * i + 1]
+            let p = 2 * (base + 15 * REVERSE[j * scale])
+            t.z[p] = a * c - b * sn
+            t.z[p + 1] = b * c + a * sn
+        }
     }
     fft(mut t, n / 2)
     for i in 0u64 .. n / 2 {
@@ -191,10 +292,16 @@ fn filter_samples(
     mut output: Inline[f32, 11520],
 ) noalloc {
     let mut mem = st.memory[c]
+    let filtered = !f.lost
+        && !(
+            float.eq(st.last.gain, 0.0)
+                && float.eq(st.current.gain, 0.0)
+                && float.eq(f.post.gain, 0.0)
+        )
     for i in 0u64 .. 120 * f.m {
         let p = (st.cursor + i) % 2048
         let mut sample = t.time[i]
-        if !f.lost {
+        if filtered {
             if i < 120 {
                 let w = WINDOW[i] * WINDOW[i]
                 sample += (1.0 - w) * comb(st, c, p, st.last) + w * comb(st, c, p, st.current)

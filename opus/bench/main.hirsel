@@ -1,6 +1,12 @@
-pub fn main(out: Stdout) -> Result[(), String] waits {
+pub fn main(argv: Args, clock: Clock, out: Stdout) -> Result[(), String] waits {
     let data = packets.fixture()
     assert(list.len(data) == 640)
+    if args.len(argv) > 0 {
+        if args.len(argv) != 1 || args.get(argv, 0) != Some("--deadline") {
+            return Error("expected --deadline")
+        }
+        return deadline(clock, out, data)
+    }
     let mut d = opus.decoder(Mono)
     let mut work = opus.scratch()
     let mut pcm: List[f32] = list.new()
@@ -23,5 +29,61 @@ pub fn main(out: Stdout) -> Result[(), String] waits {
     let calls = 8 * packets.REPEATS
     assert(calls > 0 && sum > 0)
     let _ = stdout.write(out, "frames=\(calls) checksum=\(sum) funded_bytes=0\n")
+    Ok(())
+}
+
+// Six independent stream histories with one caller-owned scratch area.
+// The clock surrounds the entire batch. Each history has a different
+// packet phase. Exercise a burst, FEC before the arriving frame and DTX.
+fn deadline(clock: Clock, out: Stdout, data: Bytes) -> Result[(), String] waits {
+    let mut decoders: Inline[opus.Decoder, 6] = [opus.decoder(Mono); 6]
+    let mut work = opus.scratch()
+    let mut pcm: List[f32] = list.with_capacity(960)
+    list.fill(mut pcm, 960, 0.0)
+    let mut peak = 0u64
+    let mut total = 0u64
+    let mut misses = 0u64
+    let mut checksum = 0u64
+    let mut calls = 0u64
+    for block in 0u64 .. 1024 {
+        let start = host.mono_ns(clock)
+        let batch = bound bytes 0 {
+            for j in 0u64 .. 6 {
+                let t = (block + j) % 8
+                let packet = list.slice(data, t * 80, t * 80 + 80)
+                let slot = block % 64
+                if slot == 19 {
+                    assert(opus.recover(mut decoders[j], mut work, packet, 960, mut pcm) == Ok(960))
+                    calls += 1
+                }
+                let n = if slot >= 14 && slot < 18 {
+                    opus.conceal(mut decoders[j], mut work, 960, mut pcm)
+                } else if slot >= 48 && slot < 53 {
+                    opus.decode(mut decoders[j], mut work, b"\x78", mut pcm)
+                } else {
+                    opus.decode(mut decoders[j], mut work, packet, mut pcm)
+                }
+                assert(n == Ok(960))
+                calls += 1
+                let bits: u64 = int.widen(float.to_bits32(pcm[480]))
+                checksum += bits
+            }
+        }
+        let _ = result.unwrap(batch)
+        let elapsed = host.mono_ns(clock) - start
+        total += elapsed
+        peak = order.max(peak, elapsed)
+        if elapsed >= 20000000 {
+            misses += 1
+        }
+    }
+    assert(checksum != 0 && calls == 6240)
+    let mean = total / 1024
+    let _ = stdout.write(
+        out, "blocks=1024 streams=6 calls=\(calls) mean_ns=\(mean) max_ns=\(peak) misses=\(misses) checksum=\(checksum)\n",
+    )
+    if misses > 0 {
+        return Error("decode batch exceeded 20 ms")
+    }
     Ok(())
 }

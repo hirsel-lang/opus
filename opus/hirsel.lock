@@ -29,6 +29,13 @@ pkg_v1.Lock(
             ),
             edges: ["hirsel.ai/opus@0", "std@1"],
         )),
+        ("local/opus_worker@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "worker",
+            ),
+            edges: ["hirsel.ai/opus@0", "std@1"],
+        )),
         ("std@1", LockRow(
             kind: Toolchain,
             edges: [],

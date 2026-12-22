@@ -1,0 +1,101 @@
+//! Offline process boundary for one stream. No ambient file, network,
+//! clock, task, foreign or environment grants. The launcher owns isolation.
+const HEADER: u64 = 6
+
+const MAX_INPUT: u64 = 65535 + HEADER
+
+type Reader {
+    buf: Bytes,
+    at: u64
+}
+
+// Compact only on refill. A read may contain a partial header or several
+// complete requests. Never grow the window on the strength of a length.
+fn ensure(input: Stdin, mut r: Reader, n: u64) -> Result[bool, Exit] waits {
+    if list.len(r.buf) - r.at >= n {
+        return Ok(true)
+    }
+    let left = list.len(r.buf) - r.at
+    if r.at > 0 {
+        if left > 0 {
+            list.copy_within(mut r.buf, r.at, 0, left)
+        }
+        list.truncate(mut r.buf, left)
+        r.at = 0
+    }
+    while list.len(r.buf) < n {
+        let count = stdin.read(input, mut r.buf, Never) ?=> |_| Exit(status: 74)
+        if count == 0 {
+            if list.len(r.buf) == 0 {
+                return Ok(false)
+            }
+            return Error(Exit(status: 65))
+        }
+    }
+    Ok(true)
+}
+
+pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
+    let mut r = Reader(buf: list.with_capacity(MAX_INPUT), at: 0)
+    let mut reply: Bytes = list.with_capacity(8 + 4 * 11520)
+    let mut pcm: List[f32] = list.with_capacity(11520)
+    list.fill(mut pcm, 11520, 0.0)
+    let mut stride = 1u64
+    let mut d = opus.decoder(Mono)
+    let mut work = opus.scratch()
+    while ensure(input, mut r, HEADER)? {
+        let size: u16 = list.word_le(r.buf, r.at)
+        let duration: u16 = list.word_le(r.buf, r.at + 2)
+        let op = r.buf[r.at + 4]
+        let ch: u64 = int.widen(r.buf[r.at + 5])
+        let count: u64 = int.widen(size)
+        let n: u64 = int.widen(duration)
+        if ch < 1 || ch > 2 || op > 6 || op == 3 || (op % 4 == 1 && count != 0) {
+            return Error(Exit(status: 65))
+        }
+        if !ensure(input, mut r, HEADER + count)? {
+            return Error(Exit(status: 65))
+        }
+        if ch != stride || op >= 4 {
+            stride = ch
+            d = opus.decoder(
+                if ch == 1 {
+                    Mono
+                } else {
+                    Stereo
+                },
+            )
+        }
+        let end = r.at + HEADER + count
+        let packet = list.slice(r.buf, r.at + HEADER, end)
+        let response = bound bytes 0 {
+            let decoded = if op % 4 == 0 {
+                opus.decode(mut d, mut work, packet, mut pcm)
+            } else if op % 4 == 1 {
+                opus.conceal(mut d, mut work, n, mut pcm)
+            } else {
+                opus.recover(mut d, mut work, packet, n, mut pcm)
+            }
+            let samples = match decoded {
+                Ok(frames) => frames,
+                Error(_) => 0u64
+            }
+            let length: u32 = int.narrow(samples)
+            let range: u32 = int.narrow(opus.final_range(d))
+            list.clear(mut reply)
+            list.put_word_le(mut reply, length)
+            list.put_word_le(mut reply, range)
+            for i in 0u64 .. samples * ch {
+                let bits = float.to_bits32(pcm[i])
+                assert(bits & 2139095040 != 2139095040)
+                list.put_word_le(mut reply, bits)
+            }
+        }
+        let Ok(()) = response else {
+            return Error(Exit(status: 70))
+        }
+        r.at = end
+        stdout.write_bytes(out, reply) ?=> |_| Exit(status: 74)
+    }
+    Ok(())
+}
