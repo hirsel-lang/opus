@@ -26,6 +26,30 @@ jobs:
       tests: |-
         . --grant Foreign=hirsel.ai/opus_native@1/opus_native/Opus
         opus_dnn --grant Foreign=hirsel.ai/opus_dnn@1/opus_dnn/Opus
+      required: |-
+        hirsel.ai/opus_native@1/tests/law_cold_pcm_with_preallocated_io
+        hirsel.ai/opus_native@1/tests/law_ctls_typed_errors_and_unaligned_views
+        hirsel.ai/opus_native@1/tests/law_decoder_reset_zero_alloc_and_bit_identical
+        hirsel.ai/opus_native@1/tests/law_fec_recovery
+        hirsel.ai/opus_native@1/tests/law_invalid_frame_size_refused_before_native
+        hirsel.ai/opus_native@1/tests/law_lost_packet_plc_yields_full_frame
+        hirsel.ai/opus_native@1/tests/law_neural_tools_refuse_without_weights
+        hirsel.ai/opus_native@1/tests/law_rfc8251_vectors
+        hirsel.ai/opus_native@1/tests/law_round_trip_sine_440hz_f32
+        hirsel.ai/opus_native@1/tests/law_round_trip_sine_440hz_i16
+        hirsel.ai/opus_dnn@1/tests/law_cold_pcm_with_preallocated_io
+        hirsel.ai/opus_dnn@1/tests/law_ctls_typed_errors_and_unaligned_views
+        hirsel.ai/opus_dnn@1/tests/law_decoder_complexity_runs_lace_and_nolace
+        hirsel.ai/opus_dnn@1/tests/law_decoder_reset_lace_bit_identical
+        hirsel.ai/opus_dnn@1/tests/law_decoder_reset_zero_alloc_and_bit_identical
+        hirsel.ai/opus_dnn@1/tests/law_dred_packet_alignment
+        hirsel.ai/opus_dnn@1/tests/law_dred_recovery
+        hirsel.ai/opus_dnn@1/tests/law_fec_recovery
+        hirsel.ai/opus_dnn@1/tests/law_invalid_frame_size_refused_before_native
+        hirsel.ai/opus_dnn@1/tests/law_lost_packet_plc_yields_full_frame
+        hirsel.ai/opus_dnn@1/tests/law_rfc8251_vectors
+        hirsel.ai/opus_dnn@1/tests/law_round_trip_sine_440hz_f32
+        hirsel.ai/opus_dnn@1/tests/law_round_trip_sine_440hz_i16
       checks: |
         hirsel fmt --check --signatures .
         hirsel pack . --frozen -o opus_native.hpkg
@@ -41,3 +65,7 @@ jobs:
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@bf44d0a19ff846c0a2dfbd813923d78e57371560
       - name: Run full 12-vector RFC 8251 conformance suite
         run: scripts/test-rfc8251.sh "$RUNNER_TEMP/rfc8251"
+      - name: Compare neural coding with upstream libopus
+        env:
+          OPUS_RFC8251_DIR: ${{ runner.temp }}/rfc8251/opus_newvectors
+        run: scripts/test-neural.sh "$RUNNER_TEMP/neural"

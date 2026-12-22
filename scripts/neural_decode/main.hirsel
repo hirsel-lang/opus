@@ -1,0 +1,118 @@
+// Encodes and decodes mono 20 ms streams through `opus_dnn` as upstream's
+// `opus_demo` does. `<stream>.loss` holds one `0` or `1` line per packet, and the
+// packet after a gap recovers it from Deep REDundancy when it carries any, else by
+// concealment.
+const FRAME: u64 = 960
+
+fn decode_stream(
+    f: Foreign[opus_dnn.Opus],
+    bits: Bytes,
+    loss: Bytes,
+    complexity: i32,
+) -> Result[Bytes, opus_dnn.Error] {
+    let mut dec = opus_dnn.decoder(f, Mono)?
+    opus_dnn.set_decoder_complexity(mut dec, complexity)?
+    let dd = opus_dnn.dred_decoder(f)?
+    let mut state = opus_dnn.dred(f)?
+    let mut pcm: Bytes = list.with_capacity(FRAME * 2)
+    list.fill(mut pcm, FRAME * 2, 0)
+    let mut out: Bytes = list.new()
+    let mut at = 0u64
+    let mut packet = 0u64
+    let mut lost = 0u64
+    while at < list.len(bits) {
+        let len: u32 = list.word_be(bits, at)
+        let end = at + 8 + int.widen(len)
+        let data = list.slice(bits, at + 8, end)
+        at = end
+        packet += 1
+        if loss[(packet - 1) * 2] == 0x31 {
+            lost += 1
+            continue
+        }
+        let available = if lost == 0 {
+            0u64
+        } else {
+            match opus_dnn.dred_parse(dd, mut state, data, order.min(48000, lost * FRAME)) {
+                Ok(span) => span.available,
+                Error(_) => 0u64,
+            }
+        }
+        while lost > 0 {
+            let _ = if available > 0 {
+                opus_dnn.decode_dred(mut dec, state, lost * FRAME, mut pcm)?
+            } else {
+                opus_dnn.decode_view(mut dec, None, mut pcm)?
+            }
+            list.append(mut out, pcm)
+            lost -= 1
+        }
+        let _ = opus_dnn.decode_view(mut dec, Some(data), mut pcm)?
+        list.append(mut out, pcm)
+    }
+    Ok(take out)
+}
+
+// Encodes `speech` with the settings `test-neural.sh` gives `opus_demo -e`. Returns
+// the first packet that differs from `bits`, or `None`.
+fn encode_difference(
+    f: Foreign[opus_dnn.Opus],
+    speech: Bytes,
+    bits: Bytes,
+) -> Result[Option[u64], opus_dnn.Error] {
+    let mut enc = opus_dnn.encoder(f, Mono)?
+    opus_dnn.set_bitrate(mut enc, 32000)?
+    opus_dnn.set_complexity(mut enc, 8)?
+    opus_dnn.set_packet_loss_percent(mut enc, 20)?
+    opus_dnn.set_dred_duration(mut enc, 20)?
+    let mut out: Bytes = list.with_capacity(1500)
+    list.fill(mut out, 1500, 0)
+    let mut at = 0u64
+    let mut packet = 0u64
+    while (packet + 1) * FRAME * 2 <= list.len(speech) {
+        if at == list.len(bits) {
+            return Ok(Some(packet))
+        }
+        let len: u32 = list.word_be(bits, at)
+        let end = at + 8 + int.widen(len)
+        let pcm = list.slice(speech, packet * FRAME * 2, (packet + 1) * FRAME * 2)
+        let n = opus_dnn.encode(mut enc, pcm, mut out)?
+        if list.slice(out, 0, n) != list.slice(bits, at + 8, end) {
+            return Ok(Some(packet))
+        }
+        at = end
+        packet += 1
+    }
+    Ok(None)
+}
+
+fn read(d: Dir, name: String) -> Result[Bytes, String] waits {
+    let mut b: Bytes = list.new()
+    match std.file.read(d, mut b, name) {
+        Ok(()) => Ok(take b),
+        Error(_) => Error("cannot read \(name)"),
+    }
+}
+
+pub fn main(f: Foreign[opus_dnn.Opus], d: Dir) -> Result[(), String] waits {
+    match encode_difference(f, read(d, "speech.pcm")?, read(d, "redundancy.bit")?) {
+        Ok(None) => {},
+        Ok(Some(packet)) => return Error("encoded packet \(packet) differs from upstream"),
+        Error(e) => return Error("encode failed: \(opus_dnn.error_code(e))"),
+    }
+    let streams: List[String] = ["enhance", "conceal", "redundancy"]
+    for stream in streams {
+        let bits = read(d, "\(stream).bit")?
+        let loss = read(d, "\(stream).loss")?
+        for complexity in [5i32, 6i32, 7i32] {
+            match decode_stream(f, bits, loss, complexity) {
+                Ok(pcm) => match std.file.write(d, "\(stream)_\(complexity).pcm", pcm) {
+                    Ok(()) => {},
+                    Error(_) => return Error("cannot write \(stream) output"),
+                },
+                Error(e) => return Error("\(stream) failed: \(opus_dnn.error_code(e))"),
+            }
+        }
+    }
+    Ok(())
+}

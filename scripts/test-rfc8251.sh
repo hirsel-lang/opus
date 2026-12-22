@@ -1,7 +1,8 @@
 #!/bin/sh
 # Decodes all 12 official RFC 8251 test vectors (mono + stereo = 24 streams)
-# through hirsel.ai/opus_native's Decoder and verifies every output against
-# Xiph's reference opus_compare quality bound (Q >= 0%).
+# through the decoders of hirsel.ai/opus_native and hirsel.ai/opus_dnn, and
+# verifies every output against Xiph's reference opus_compare quality bound
+# (Q >= 0%).
 set -eu
 repo=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 work=${1:-$(mktemp -d "${TMPDIR:-/tmp}/opus-rfc8251.XXXXXX")}
@@ -35,33 +36,44 @@ cc_bin=${CC:-cc}
 compare="$work/opus_compare"
 "$cc_bin" -O2 "$repo/scripts/opus_compare.c" -lm -o "$compare"
 
-stage="$work/stage"
-rm -rf "$stage"
-mkdir -p "$stage"
-cp "$vec_dir"/testvector*.bit "$stage/"
-
 ws="$work/ws"
 rm -rf "$ws"
-mkdir -p "$ws/runner"
+mkdir -p "$ws"
 cp "$repo/opus_native.hirsel" "$repo/native.hirsel" \
     "$repo/tests.hirsel" \
     "$repo/tests_standard.hirsel" "$ws/"
 cp -R "$repo/native" "$ws/native"
 cp -R "$repo/opus_dnn" "$repo/opus_vectors" "$ws/"
-cp "$repo/scripts/rfc8251_decode/hirsel.hdata" "$repo/scripts/rfc8251_decode/main.hirsel" "$ws/runner/"
-sed 's/"opus_dnn"/"opus_dnn", "runner"/' "$repo/hirsel.hdata" > "$ws/hirsel.hdata"
+cp -R "$repo/scripts/rfc8251_decode" "$ws/runner"
+cp -R "$repo/scripts/rfc8251_decode" "$ws/runner_dnn"
+sed -i.bak 's/opus_native/opus_dnn/g; s/rfc8251_decode/rfc8251_decode_dnn/; s|path: ".."|path: "../opus_dnn"|; s/134217728/268435456/' \
+    "$ws/runner_dnn/main.hirsel" "$ws/runner_dnn/hirsel.hdata"
+rm "$ws"/runner_dnn/*.bak
+sed 's/"opus_dnn"/"opus_dnn", "runner", "runner_dnn"/' "$repo/hirsel.hdata" > "$ws/hirsel.hdata"
+(cd "$ws" && "$compiler" lock . >/dev/null &&
+    "$compiler" build runner --frozen -o decode &&
+    "$compiler" build runner_dnn --frozen -o decode_dnn)
 
-(cd "$ws" && "$compiler" lock . >/dev/null && "$compiler" build runner --frozen -o decode)
-(cd "$stage" && "$ws/decode")
+decode() {
+    rm -rf "$2"
+    mkdir -p "$2"
+    cp "$vec_dir"/testvector*.bit "$2/"
+    (cd "$2" && "$ws/$1")
+}
+# The browser job reads the opus_native output in "$work/stage".
+decode decode "$work/stage"
+decode decode_dnn "$work/stage_dnn"
 
-min_q=100.0
-for n in 01 02 03 04 05 06 07 08 09 10 11 12; do
-    for mode in stereo mono; do
+score() {
+    package=$1
+    stage=$2
+    mode=$3
+    flag=""
+    if [ "$mode" = stereo ]; then
+        flag="-s"
+    fi
+    for n in 01 02 03 04 05 06 07 08 09 10 11 12; do
         pcm="$stage/decoded_${n}_${mode}.pcm"
-        flag=""
-        if [ "$mode" = stereo ]; then
-            flag="-s"
-        fi
         passed=0
         best_line=""
         for ref in "$vec_dir/testvector${n}.dec" "$vec_dir/testvector${n}m.dec"; do
@@ -74,10 +86,20 @@ for n in 01 02 03 04 05 06 07 08 09 10 11 12; do
             fi
         done
         if [ "$passed" -ne 1 ]; then
-            echo "FAIL: testvector${n} ($mode) failed opus_compare quality bound" >&2
+            echo "FAIL: $package testvector${n} ($mode) failed opus_compare quality bound" >&2
             exit 1
         fi
-        printf 'PASS testvector%s (%-6s): %s\n' "$n" "$mode" "$best_line"
+        printf 'PASS %s testvector%s (%-6s): %s\n' "$package" "$n" "$mode" "$best_line"
     done
+}
+jobs=""
+for mode in stereo mono; do
+    score opus_native "$work/stage" "$mode" &
+    jobs="$jobs $!"
+    score opus_dnn "$work/stage_dnn" "$mode" &
+    jobs="$jobs $!"
 done
-echo "All 24 RFC 8251 vector checks (12 stereo + 12 mono) passed opus_compare."
+for job in $jobs; do
+    wait "$job" || exit 1
+done
+echo "opus_native and opus_dnn each passed all 24 RFC 8251 vector checks (12 stereo + 12 mono)."

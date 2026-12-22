@@ -39,9 +39,16 @@ hirsel audit opus_dnn --frozen
 hirsel test . --all --locked
 hirsel test opus_dnn --all --locked
 scripts/test-rfc8251.sh /tmp/rfc8251-work
+OPUS_RFC8251_DIR=/tmp/rfc8251-work/opus_newvectors scripts/test-neural.sh /tmp/neural-work
 ```
 
-The RFC 8251 script checks every mono and stereo decode against Xiph's `opus_compare`.
+The RFC 8251 script checks every mono and stereo decode of both packages against
+Xiph's `opus_compare`. The neural script builds the unmodified libopus 1.5.2
+release and requires `opus_dnn` to equal it byte for byte: DRED packets from the
+encoder, and decodes with LACE, NoLACE, deep PLC and DRED recovery at decoder
+complexities 5, 6 and 7. The reference is the portable C code without fast float
+approximations, which is what the module is built from; upstream's x86 kernels
+round differently and diverge from it after a loss.
 
 ## Browser
 

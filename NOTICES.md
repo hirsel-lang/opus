@@ -19,5 +19,8 @@ libopus and includes the upstream RFC 8251 comparison utility source.
     and OSCE neural model weights)
   - `scripts/opus_compare.c` (Xiph RFC 8251 perceptual comparison utility,
     BSD-3-Clause)
+  - The unmodified libopus 1.5.2 release and RFC 8251 test vectors that
+    `scripts/test-neural.sh` and `scripts/test-rfc8251.sh` download, pinned by
+    SHA-256, as test references. They are not redistributed here.
   - `c/vec_wasm.h` (WebAssembly SIMD versions of the kernels in libopus
     `dnn/vec.h`, BSD-3-Clause)
