@@ -49,7 +49,7 @@ The RFC 8251 script checks every mono and stereo decode against Xiph's `opus_com
 encoder and decoder settings, and the DRED calls, which refuse with
 `Unimplemented`). Errors are thrown as `OpusError` with the same names.
 `web/contained.js` is the host: it admits the module by its SHA-256 pin and
-shape (FFI-11), answers the null WASI imports, lays out copied loans through
+shape (FFI-11), refuses any import, lays out copied loans through
 `hopus_loan_area` and copies exclusive loans back only on a normal return
 (FFI-12), and discards the instance on a trap, orphaning its handles (FFI-13).
 It enforces no byte limit or step bound. Callers pass `Uint8Array` views of

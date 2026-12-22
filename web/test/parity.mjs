@@ -55,7 +55,7 @@ try {
   check(d.trap === 'contained trap: unreachable' && d.loan_after_trap.join() === '1,2,3', 'trap fails the call and copies nothing back');
   check(d.orphan === 'foreign instance discarded', 'handle of discarded instance orphaned');
   check(d.generation === 2 && d.fresh === 2, 'next call instantiates a fresh generation (make + bump from zero)');
-  check(d.exit === 'contained trap: exit 7', 'proc_exit is the trap exit c');
+  check(d.importing === 'FFI-11: module imports wasi_snapshot_preview1.proc_exit, which nothing binds', 'a module with an import is refused', d.importing);
   if (logs.length) console.log('page logs', logs);
 } finally {
   await chromium.close();

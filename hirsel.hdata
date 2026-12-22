@@ -2,7 +2,7 @@ pkg_v1.Workspace(
     members: ["opus_dnn", "opus_vectors"],
     root_package: Some(Package(
         name: "hirsel.ai/opus_native",
-        version: "1.2.3",
+        version: "1.2.4",
         min_hirsel: "0.5.0",
         description: Some(
             "Contained libopus 1.5.2 VoIP encoder and decoder (48 kHz mono/stereo, FEC, PLC and DTX).",
@@ -29,7 +29,7 @@ pkg_v1.Workspace(
                 Contained(
                     symbols: "hopus_",
                     file: "native/opus.wasm",
-                    sha256: "05229362b2f8a236ff4264311fa00346c8e83aa44c60ed45078107c90ac4718c",
+                    sha256: "5268b9ef91cccc1ca8560e3d6d9d859848712f0673c979727d076688b5461b10",
                 ),
             ),
         ]),

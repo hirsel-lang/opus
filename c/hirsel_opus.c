@@ -41,6 +41,14 @@ uint32_t HOPUS_FN(loan_area)(uint32_t bytes)
     return (uint32_t)(uintptr_t)loans;
 }
 
+/* Opus's own version prints before it aborts, which would import WASI file
+ * functions. The guest has no files, so a failed internal check only traps. */
+_Noreturn void celt_fatal(const char *str, const char *file, int line)
+{
+    (void)str, (void)file, (void)line;
+    __builtin_trap();
+}
+
 static void write_i32_le(uint8_t *out, uint32_t len, int32_t value)
 {
     if (len < 4) return;

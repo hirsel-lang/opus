@@ -88,9 +88,12 @@ export async function run() {
 // FFI-13/14 on the host: a trap discards the instance, keeps exclusive loans,
 // orphans its handles, and the next call instantiates a fresh generation.
 async function discard() {
-  const kind = 'local%2Ft@1/t/K', bytes = trapModule(kind);
-  const pin = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (x) => x.toString(16).padStart(2, '0')).join('');
-  const host = await containedModule(bytes, { sha256: pin, prefix: 't_' });
+  const kind = 'local%2Ft@1/t/K';
+  const admit = async (bytes) => {
+    const pin = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (x) => x.toString(16).padStart(2, '0')).join('');
+    return containedModule(bytes, { sha256: pin, prefix: 't_' });
+  };
+  const host = await admit(trapModule(kind));
   const err = new Uint8Array(4), buf = new Uint8Array([1, 2, 3]);
   const r = {};
   const h1 = host.call('make', err);
@@ -103,6 +106,6 @@ async function discard() {
   const h2 = host.call('make', err);
   r.generation = host.generation();
   r.fresh = host.call('bump', h2);
-  try { host.call('exit', h2); } catch (e) { r.exit = e.message; }
+  r.importing = await admit(trapModule(kind, true)).then(() => 'admitted', (e) => e.message);
   return r;
 }

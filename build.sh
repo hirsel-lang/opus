@@ -31,7 +31,7 @@ printf '%s  %s\n' 65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7c
     sha256sum --check --strict -
 
 root=$PWD
-flags=(-O2 -msimd128 -ffp-contract=off -DNDEBUG "-ffile-prefix-map=$stage=.")
+flags=(-O2 -msimd128 -ffp-contract=off -DNDEBUG -DOVERRIDE_celt_fatal "-ffile-prefix-map=$stage=.")
 
 build_variant() {
     local variant=$1
@@ -74,6 +74,11 @@ build_variant() {
         -I "$vstage" -I "$opus" -I "$opus/include" \
         "$root/c/hirsel_opus.c" "$opus/.libs/libopus.a" \
         -Wl,--strip-all -Wl,-z,stack-size=524288 "${exports[@]}" -o "$vstage/out.wasm"
+    # The manifest binds no imports, so the module must have none (FFI-11).
+    if grep -q wasi_snapshot_preview1 "$vstage/out.wasm"; then
+        printf '%s imports WASI functions\n' "$variant" >&2
+        exit 1
+    fi
     "$objcopy" --add-section="hirsel_abi=$vstage/abi.txt" "$vstage/out.wasm"
     local pin
     pin=$(sha256sum "$vstage/out.wasm" | cut -d' ' -f1)

@@ -1,5 +1,5 @@
 // Browser host for a Hirsel contained foreign module (docs/spec/foreign.md
-// FFI-11..FFI-14): pin and shape admission, null WASI imports, copied loans,
+// FFI-11..FFI-14): pin and shape admission, no imports, copied loans,
 // per-instance handles with generations, and discard on trap.
 //
 // Hirsel gap: the Hirsel web runtime has no contained host, and a compute
@@ -9,22 +9,6 @@
 
 export class ContainedFailure extends Error {}
 
-const EBADF = 8, ENOSYS = 52;
-class Exit { constructor(code) { this.code = code >>> 0; } }
-
-function nullImports(memory) {
-  const ebadf = () => EBADF, nosys = () => ENOSYS, zero = () => 0;
-  const sizes = (a, b) => { const v = new DataView(memory().buffer); v.setUint32(a, 0, true); v.setUint32(b, 0, true); return 0; };
-  return {
-    args_sizes_get: sizes, environ_sizes_get: sizes, args_get: zero, environ_get: zero,
-    fd_write: ebadf, fd_read: ebadf, fd_close: ebadf, fd_seek: ebadf, fd_fdstat_get: ebadf,
-    fd_prestat_get: ebadf, fd_prestat_dir_name: ebadf,
-    clock_time_get: nosys, clock_res_get: nosys, random_get: nosys, poll_oneoff: nosys,
-    sched_yield: zero,
-    proc_exit: (c) => { throw new Exit(c); },
-  };
-}
-
 const TRAPS = [
   [/unreachable/, 'unreachable'], [/memory access out of bounds|out of bounds memory/, 'memory out of bounds'],
   [/table index is out of bounds|table.*out of bounds/, 'table out of bounds'], [/null function|null/, 'indirect call to null'],
@@ -33,7 +17,6 @@ const TRAPS = [
 ];
 
 function trapText(err) {
-  if (err instanceof Exit) return `exit ${err.code}`;
   if (err instanceof RangeError && /call stack/.test(err.message)) return 'stack overflow';
   if (err instanceof WebAssembly.RuntimeError) {
     for (const [re, text] of TRAPS) if (re.test(err.message)) return text;
@@ -90,11 +73,8 @@ export async function containedModule(bytes, { sha256, prefix }) {
     throw new ContainedFailure('FFI-11: not a core WebAssembly module');
   const module = await WebAssembly.compile(bytes);
   if (sectionIds(bytes).includes(8)) throw new ContainedFailure('FFI-11: module has a start function');
-  const nulls = Object.keys(nullImports(null));
-  for (const imp of WebAssembly.Module.imports(module)) {
-    if (imp.kind !== 'function' || imp.module !== 'wasi_snapshot_preview1' || !nulls.includes(imp.name))
-      throw new ContainedFailure(`FFI-11: module imports ${imp.module}.${imp.name}, which is not a null import`);
-  }
+  const [imp] = WebAssembly.Module.imports(module);
+  if (imp) throw new ContainedFailure(`FFI-11: module imports ${imp.module}.${imp.name}, which nothing binds`);
   const exports = WebAssembly.Module.exports(module);
   const memories = exports.filter((e) => e.kind === 'memory');
   if (memories.length !== 1 || memories[0].name !== 'memory') throw new ContainedFailure('FFI-11: a memory not exported as memory');
@@ -129,7 +109,7 @@ export async function containedModule(bytes, { sha256, prefix }) {
     generation += 1;
     let made;
     try {
-      made = new WebAssembly.Instance(module, { wasi_snapshot_preview1: nullImports(() => made.exports.memory) });
+      made = new WebAssembly.Instance(module);
       made.exports._initialize?.();
     } catch (err) {
       const text = trapText(err);

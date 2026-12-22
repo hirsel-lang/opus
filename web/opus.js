@@ -8,7 +8,7 @@ export const DECODER_COMPLEXITY_DEEP_PLC = 5;
 export const DECODER_COMPLEXITY_LACE = 6;
 export const DECODER_COMPLEXITY_NOLACE = 7;
 // The pin in hirsel.hdata's foreign table for native/opus.wasm.
-export const OPUS_WASM_SHA256 = '05229362b2f8a236ff4264311fa00346c8e83aa44c60ed45078107c90ac4718c';
+export const OPUS_WASM_SHA256 = '5268b9ef91cccc1ca8560e3d6d9d859848712f0673c979727d076688b5461b10';
 
 const NAMES = { [-1]: 'BadArg', [-2]: 'BufferTooSmall', [-3]: 'InternalError', [-4]: 'InvalidPacket',
   [-5]: 'Unimplemented', [-6]: 'InvalidState', [-7]: 'AllocFail' };
