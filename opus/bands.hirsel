@@ -532,15 +532,16 @@ fn shapes(mut e: entropy.Decoder, mut s: Spectrum, f: Frame) noalloc {
     let lm = signed(f.lm)
     let mut balance = f.balance
     let mut dual = f.dual
+    let origin = f.m * EDGE[f.start]
     let mut anchor = 0u64
     let mut update = true
     s.intensity = f.intensity
     s.spread = f.spread
-    for i in 0u64 .. f.end {
+    for i in f.start .. f.end {
         let n = f.m * width(i)
         let at = f.m * EDGE[i]
         let tell = signed(entropy.tell_frac(e))
-        if i != 0 {
+        if i != f.start {
             balance -= tell
         }
         s.left = signed(8 * f.budget - f.reserve) - tell - 1
@@ -551,17 +552,25 @@ fn shapes(mut e: entropy.Decoder, mut s: Spectrum, f: Frame) noalloc {
             let share = balance / signed(order.min(3u64, f.coded - i))
             bits = order.max(0i64, order.min(16383i64, order.min(s.left + 1, f.bits[i] + share)))
         }
-        if at >= n && (update || anchor == 0) {
+        if (at >= origin + n || i == f.start + 1) && (update || anchor == 0) {
             anchor = i
+        }
+        // In hybrid mode the second band is wider than its sole folding source.
+        if f.start != 0 && i == f.start + 1 {
+            for c in 0u64 .. 1 + flag(dual) {
+                for j in 0u64 .. 4 * f.m {
+                    s.fold[c * 960 + at + j] = s.fold[c * 960 + at - 4 * f.m + j]
+                }
+            }
         }
         let mut source = 1920u64
         let mut x = (1u64 << blocks) - 1
         let mut y = x
         if anchor != 0 && (s.spread != 3 || blocks > 1 || s.tf < 0) {
-            source = int.saturating_sub(f.m * EDGE[anchor], n)
+            source = order.max(origin, int.saturating_sub(f.m * EDGE[anchor], n))
             x = 0
             y = 0
-            for j in 0u64 .. i {
+            for j in f.start .. i {
                 if f.m * EDGE[j + 1] > source && f.m * EDGE[j] < source + n {
                     x |= s.masks[j]
                     y |= s.masks[21 + j]
@@ -570,7 +579,7 @@ fn shapes(mut e: entropy.Decoder, mut s: Spectrum, f: Frame) noalloc {
         }
         if dual && i == f.intensity {
             dual = false
-            for j in 0u64 .. at {
+            for j in origin .. at {
                 s.fold[j] = 0.5 * (s.fold[j] + s.fold[j + 960])
             }
         }
@@ -606,7 +615,7 @@ fn shapes(mut e: entropy.Decoder, mut s: Spectrum, f: Frame) noalloc {
 
 fn anti_collapse(mut s: Spectrum, st: CeltState, f: Frame) noalloc {
     let mut seed = s.seed
-    for i in 0u64 .. f.end {
+    for i in f.start .. f.end {
         let n = width(i) * f.m
         let depth = index(f.bits[i] + 1) / n
         let threshold = 0.5f32 * std.float.exp2_f32(-0.125 * real(depth))

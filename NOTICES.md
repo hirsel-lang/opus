@@ -42,3 +42,12 @@ at the same revision. The mode tables include values from `celt/modes.c`
 and `celt/static_modes_float.h`. Copyright CSIRO, Xiph.Org Foundation,
 Gregory Maxwell, Jean-Marc Valin and Timothy B. Terriberry. Individual
 credits and license terms are preserved in the Hirsel sources.
+
+The [SILK decoder](opus/silk.hirsel) and its companion `silk_*.hirsel`
+files adapt the decoder, tables, gain and pitch routines, pulse and sign
+decoding, NLSF and LPC conversion, stereo prediction and resampler under
+`silk/` at the same revision. Copyright 2006–2011 Skype Limited and
+2013 Koen Vos (`LPC_fit.c`). The sources retain the three-clause notices.
+[Hybrid decoding and transitions](opus/transition.hirsel) adapt
+`src/opus_decoder.c` by Jean-Marc Valin and Koen Vos, copyright 2010
+Xiph.Org Foundation and Skype Limited, with its two-clause notice.

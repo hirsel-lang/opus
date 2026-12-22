@@ -206,7 +206,12 @@ fn filter_samples(
         st.history[c * 1024 + p] = sample
         let value = sample + mem
         mem = value * 0.850006103515625
-        output[at + i * channels + c] = value / 32768.0
+        let pos = at + i * channels + c
+        if !f.accumulate {
+            output[pos] = value / 32768.0
+        } else {
+            output[pos] += value / 32768.0
+        }
     }
     st.memory[c] = mem
 }
@@ -228,7 +233,7 @@ fn synthesis(
     }
     phase(mut t, n / blocks)
     for c in 0u64 .. f.channels {
-        for i in 0u64 .. f.end {
+        for i in f.start .. f.end {
             let lg = std.float.min_f32(32.0, st.energy[21 * c + i] + MEAN[i])
             let gain = if f.silence {
                 0.0f32
@@ -241,7 +246,10 @@ fn synthesis(
         }
     }
     for c in 0u64 .. channels {
-        for j in 0u64 .. f.m * EDGE[f.end] {
+        for j in 0u64 .. f.m * EDGE[f.start] {
+            t.freq[j] = 0.0
+        }
+        for j in f.m * EDGE[f.start] .. f.m * EDGE[f.end] {
             t.freq[j] = if channels == 1 && f.channels == 2 {
                 0.5 * (s.x[j] + s.x[j + 960])
             } else {

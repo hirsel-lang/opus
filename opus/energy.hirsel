@@ -72,7 +72,7 @@ fn coarse(mut e: entropy.Decoder, mut st: CeltState, f: Frame, intra: bool) noal
         real(feedback[f.lm]) / 32768.0
     }
     let mut prev: Inline[f32, 2] = [0.0; 2]
-    for i in 0u64 .. f.end {
+    for i in f.start .. f.end {
         let model = 42 * (2 * f.lm + flag(intra)) + 2 * i
         if f.channels == 1 {
             st.energy[i] = std.float.max_f32(st.energy[i], st.energy[21 + i])
@@ -107,7 +107,7 @@ fn time_frequency(mut e: entropy.Decoder, mut f: Frame) noalloc {
     let mut current = 0u64
     let mut changed = 0u64
     let mut switches: Inline[u64, 21] = [0; 21]
-    for i in 0u64 .. f.end {
+    for i in f.start .. f.end {
         if entropy.tell(e) + logp + flag(reserved) <= f.budget && entropy.bit_logp(mut e, logp) {
             current = 1 - current
             changed = 1
@@ -123,17 +123,17 @@ fn time_frequency(mut e: entropy.Decoder, mut f: Frame) noalloc {
     let select = reserved
         && TF[row + changed] != TF[row + changed + 2]
         && entropy.bit_logp(mut e, 1)
-    for i in 0u64 .. f.end {
+    for i in f.start .. f.end {
         f.tf[i] = TF[row + 2 * flag(select) + switches[i]]
     }
 }
 
 fn header(mut e: entropy.Decoder, mut st: CeltState, mut f: Frame) noalloc {
-    f.silence = entropy.tell(e) >= f.budget || entropy.bit_logp(mut e, 15)
+    f.silence = entropy.tell(e) >= f.budget || (entropy.tell(e) == 1 && entropy.bit_logp(mut e, 15))
     if f.silence {
         entropy.exhaust(mut e, f.budget)
     }
-    if !f.silence && f.budget >= 17 && entropy.bit_logp(mut e, 1) {
+    if f.start == 0 && !f.silence && f.budget >= 17 && entropy.bit_logp(mut e, 1) {
         let octave = entropy.uniform(mut e, 6)
         f.post.period = (16u64 << octave) + entropy.raw(mut e, 4 + octave) - 1
         f.post.gain = 0.09375 * real(entropy.raw(mut e, 3) + 1)
@@ -151,7 +151,7 @@ fn header(mut e: entropy.Decoder, mut st: CeltState, mut f: Frame) noalloc {
 }
 
 fn refine(mut e: entropy.Decoder, mut st: CeltState, f: Frame) noalloc {
-    for i in 0u64 .. f.end {
+    for i in f.start .. f.end {
         let n = f.fine[i]
         if n > 0 {
             for c in 0u64 .. f.channels {
@@ -164,7 +164,7 @@ fn refine(mut e: entropy.Decoder, mut st: CeltState, f: Frame) noalloc {
 
 fn finalize_energy(mut e: entropy.Decoder, mut st: CeltState, f: Frame) noalloc {
     for pass in 0u64 .. 2 {
-        for i in 0u64 .. f.end {
+        for i in f.start .. f.end {
             if entropy.tell(e) + f.channels > f.budget {
                 return
             }

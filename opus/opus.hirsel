@@ -1,23 +1,45 @@
-//! Native Opus at 48 kHz. CELT packets only.
+//! Native Opus at 48 kHz. SILK, hybrid and CELT.
 
 pub opaque type Decoder {
     channels: Channels,
-    celt: CeltState
+    celt: CeltState,
+    speech: silk.State,
+    previous: Mode,
+    ready: bool,
+    redundant: bool,
+    range: u64
 }
 
 pub opaque type Scratch {
     layout: Packet,
+    speech: silk.Work,
+    extra: Inline[f32, 480],
     spec: Spectrum,
     transform: Transform,
     output: Inline[f32, 11520]
 }
 
 pub fn decoder(channels: Channels) -> Decoder noalloc {
-    Decoder(channels: channels, celt: new_celt())
+    Decoder(
+        channels: channels,
+        celt: new_celt(),
+        speech: silk.initial(),
+        previous: Silk,
+        ready: false,
+        redundant: false,
+        range: 0,
+    )
 }
 
 pub fn scratch() -> Scratch noalloc {
-    Scratch(layout: packet(), spec: spectrum(), transform: transform(), output: [0.0; 11520])
+    Scratch(
+        layout: packet(),
+        speech: silk.scratch(),
+        extra: [0.0; 480],
+        spec: spectrum(),
+        transform: transform(),
+        output: [0.0; 11520],
+    )
 }
 
 pub fn reset(mut d: Decoder) noalloc {
@@ -41,10 +63,10 @@ fn capacity(d: Decoder, samples: u64, pcm: List[f32]) -> Result[(), Error] noall
 
 /// Entropy range of the last successfully decoded frame. Zero after reset.
 pub fn final_range(d: Decoder) -> u64 noalloc {
-    d.celt.seed
+    d.range
 }
 
-/// Decode a CELT packet. Silence requiring concealment is still unsupported.
+/// Decode a packet. Silence requiring concealment is still unsupported.
 /// PCM is interleaved. The return value counts frames per channel.
 pub fn decode(
     mut d: Decoder,
@@ -54,20 +76,17 @@ pub fn decode(
 ) -> Result[u64, Error] noalloc {
     let n = parse(mut work.layout, data)?
     capacity(d, n, pcm)?
-    if work.layout.mode != Celt {
-        return Error(Unsupported(work.layout.mode))
-    }
-    let mut state = d.celt
+    let mut state = d
     let stride = 1 + flag(d.channels == Stereo)
     let mut at = work.layout.payload
     let mut offset = 0u64
     for i in 0u64 .. work.layout.count {
         let end = at + work.layout.lengths[i]
-        celt_frame(mut state, mut work, list.slice(data, at, end), stride, offset)?
+        decode_frame(mut state, mut work, list.slice(data, at, end), stride, offset)?
         at = end
         offset += stride * work.layout.samples_per_frame
     }
-    d.celt = state
+    d = state
     for j in 0u64 .. offset {
         let _ = list.set(mut pcm, j, work.output[j])
     }
@@ -82,10 +101,10 @@ pub fn conceal(
     mut pcm: List[f32],
 ) -> Result[u64, Error] noalloc {
     capacity(d, samples, pcm)?
-    if d.celt.seed == 0 {
+    if !d.ready {
         Error(NoHistory)
     } else {
-        Error(Unsupported(Celt))
+        Error(Unsupported(d.previous))
     }
 }
 

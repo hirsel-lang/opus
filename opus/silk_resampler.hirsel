@@ -1,0 +1,144 @@
+// Copyright (c) 2006-2011, Skype Limited. All rights reserved.
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+// - Redistributions of source code must retain the above copyright notice,
+// this list of conditions and the following disclaimer.
+// - Redistributions in binary form must reproduce the above copyright
+// notice, this list of conditions and the following disclaimer in the
+// documentation and/or other materials provided with the distribution.
+// - Neither the name of Internet Society, IETF or IETF Trust, nor the
+// names of specific contributors, may be used to endorse or promote
+// products derived from this software without specific prior written
+// permission.
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
+fn stereo_pred(mut e: entropy.Decoder) -> Inline[i64, 2] noalloc {
+    let joint = symbol(mut e, STEREO_PRED_JOINT_CDF)
+    let mut pred: Inline[i64, 2] = [0; 2]
+    for j in 0u64 .. 2 {
+        let group = if j == 0 {
+            joint / 5
+        } else {
+            joint % 5
+        }
+        let at = group * 3 + symbol(mut e, UNIFORM3_CDF)
+        let fine = si(symbol(mut e, UNIFORM5_CDF))
+        let low = STEREO_PRED_QUANT_Q13[at]
+        let step = ((STEREO_PRED_QUANT_Q13[at + 1] - low) * 6554) >> 16
+        pred[j] = low + step * (2 * fine + 1)
+    }
+    pred[0] -= pred[1]
+    pred
+}
+
+fn stereo_mix(mut st: State, mut w: Work, n: u64, pred: Inline[i64, 2], stereo: bool) noalloc {
+    for j in 0u64 .. 2 {
+        w.pcm[j] = st.tail[j]
+        st.tail[j] = w.pcm[n + j]
+        if stereo {
+            w.pcm[322 + j] = st.tail[2 + j]
+            st.tail[2 + j] = w.pcm[322 + n + j]
+        }
+    }
+    if !stereo {
+        return
+    }
+    let len = 8 * st.khz
+    let denom = 65536 / si(len)
+    let da = round_shift((pred[0] - st.pred[0]) * denom, 16)
+    let db = round_shift((pred[1] - st.pred[1]) * denom, 16)
+    for i in 0u64 .. n {
+        let a = if i < len {
+            st.pred[0] + si(i + 1) * da
+        } else {
+            pred[0]
+        }
+        let b = if i < len {
+            st.pred[1] + si(i + 1) * db
+        } else {
+            pred[1]
+        }
+        let mid = w.pcm[i + 1]
+        let sum = w.pcm[i] + 2 * mid + w.pcm[i + 2]
+        let side = w.pcm[323 + i] * 256 + ((sum * a) >> 7) + ((mid * b) >> 5)
+        w.pcm[323 + i] = sat16(round_shift(side, 8))
+    }
+    st.pred = pred
+    for i in 1u64 .. n + 1 {
+        let mid = w.pcm[i]
+        let side = w.pcm[322 + i]
+        w.pcm[i] = sat16(mid + side)
+        w.pcm[322 + i] = sat16(mid - side)
+    }
+}
+
+fn upsample(mut r: Rate, sample: i64, phase: u64) -> i64 noalloc {
+    let coeff: Inline[i64, 6] = [1746, 14986, 39083, 6854, 25769, 55542]
+    let mut x = sample * 1024
+    for j in phase * 3 .. phase * 3 + 3 {
+        let v = ((x - r.allpass[j]) * coeff[j]) >> 16
+        let y = wrap(r.allpass[j] + v)
+        r.allpass[j] = wrap(x + v)
+        x = y
+    }
+    sat16(round_shift(x, 10))
+}
+
+// All three input rates land on exact phases of the 12-phase FIR at 48 kHz.
+fn resample(
+    mut r: Rate,
+    mut w: Work,
+    f: Format,
+    base: u64,
+    mut output: Inline[f32, 11520],
+    at: u64,
+    stride: u64,
+) noalloc {
+    let delay = if f.khz == 8 {
+        0u64
+    } else if f.khz == 12 {
+        4u64
+    } else {
+        7u64
+    }
+    for i in 0u64 .. 8 {
+        w.up[i] = r.fir[i]
+    }
+    for i in 0u64 .. f.n {
+        let x = if i < delay {
+            r.delay[i]
+        } else {
+            w.pcm[base + 1 + i - delay]
+        }
+        w.up[8 + 2 * i] = upsample(mut r, x, 0)
+        w.up[9 + 2 * i] = upsample(mut r, x, 1)
+    }
+    for i in 0u64 .. delay {
+        r.delay[i] = w.pcm[base + 1 + f.n - delay + i]
+    }
+    for i in 0u64 .. 8 {
+        r.fir[i] = w.up[2 * f.n + i]
+    }
+    for i in 0u64 .. f.subframes * 240 {
+        let pos = i * (f.khz / 2)
+        let j = pos / 12
+        let phase = pos % 12
+        let mut sum = 0i64
+        for k in 0u64 .. 4 {
+            sum += w.up[j + k] * RESAMPLER_FRAC_FIR_12[phase * 4 + k]
+            sum += w.up[j + 7 - k] * RESAMPLER_FRAC_FIR_12[(11 - phase) * 4 + k]
+        }
+        let scaled: f32 = float.from_int(sat16(round_shift(wrap(sum), 15)))
+        output[at + i * stride] = scaled / 32768.0
+    }
+}

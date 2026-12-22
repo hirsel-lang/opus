@@ -1,0 +1,183 @@
+// Copyright (c) 2010 Xiph.Org Foundation, Skype Limited
+// Written by Jean-Marc Valin and Koen Vos
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+//
+// - Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//
+// - Redistributions in binary form must reproduce the above copyright
+// notice, this list of conditions and the following disclaimer in the
+// documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+// OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+// PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+// LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+// NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+fn end_band(config: u64) -> u64 noalloc {
+    if config < 12 {
+        if config < 4 {
+            13
+        } else {
+            17
+        }
+    } else if config < 16 {
+        if config < 14 {
+            19
+        } else {
+            21
+        }
+    } else {
+        let ends: Inline[u64, 4] = [13, 17, 19, 21]
+        ends[(config - 16) / 4]
+    }
+}
+
+// Reuse the synthesis destination, saving the corresponding main samples.
+// On return the 5 ms side decode is in extra and the main stream is intact.
+fn side_frame(
+    mut st: CeltState,
+    mut w: Scratch,
+    data: Bytes,
+    stride: u64,
+    at: u64,
+) -> Result[u64, Error] noalloc {
+    let count = 240 * stride
+    for j in 0u64 .. count {
+        w.extra[j] = w.output[at + j]
+    }
+    let mut e = entropy.start(data)
+    let mut f = frame_info(1, 0, end_band(w.layout.config), w.layout.channels, list.len(data))
+    celt_frame(mut st, mut w, mut e, mut f, stride, at)?
+    for j in 0u64 .. count {
+        let v = w.output[at + j]
+        w.output[at + j] = w.extra[j]
+        w.extra[j] = v
+    }
+    Ok(st.seed)
+}
+
+fn fade(mut w: Scratch, stride: u64, at: u64, enter: bool) noalloc {
+    for j in 0u64 .. 120 * stride {
+        let weight = WINDOW[j / stride] * WINDOW[j / stride]
+        let side = w.extra[120 * stride + j]
+        let main = w.output[at + j]
+        w.output[at + j] = if enter {
+            side * (1.0 - weight) + main * weight
+        } else {
+            main * (1.0 - weight) + side * weight
+        }
+    }
+}
+
+fn decode_frame(
+    mut d: Decoder,
+    mut w: Scratch,
+    data: Bytes,
+    stride: u64,
+    at: u64,
+) -> Result[(), Error] noalloc {
+    let mode = w.layout.mode
+    let config = w.layout.config
+    let channels = w.layout.channels
+    let samples = w.layout.samples_per_frame
+    let length = list.len(data)
+    if length <= 1 {
+        return Error(Unsupported(mode))
+    }
+    let mut e = entropy.start(data)
+    let mut end = length
+    let mut enter = false
+    let mut extra_range = 0u64
+    if mode != Celt {
+        if d.previous == Celt {
+            d.speech = silk.initial()
+        }
+        let khz = order.min(16u64, 8 + 4 * (config / 4))
+        silk.decode(
+            mut e,
+            mut d.speech,
+            mut w.speech,
+            khz,
+            samples,
+            channels == Stereo,
+            stride,
+            mut w.output,
+            at,
+        )
+        // SILK may finish on the range decoder's implicit zero extension
+        // (RFC 6716 section 4.1). Hybrid still needs a valid CELT budget.
+        if entropy.failed(e) || (mode == Hybrid && entropy.tell(e) > length * 8) {
+            return Error(InvalidPacket)
+        }
+        // Reserve the direction bit and two bytes for redundant CELT.
+        // Hybrid also codes the presence flag and an explicit byte count.
+        if entropy.tell(e) + 17 + 20 * flag(mode == Hybrid) <= length * 8
+            && (mode == Silk || entropy.bit_logp(mut e, 12)) {
+            enter = entropy.bit_logp(mut e, 1)
+            let count = if mode == Hybrid {
+                entropy.uniform(mut e, 256) + 2
+            } else {
+                length - (entropy.tell(e) + 7) / 8
+            }
+            if count > length || entropy.tell(e) > 8 * (length - count) {
+                return Error(InvalidPacket)
+            }
+            end = length - count
+            entropy.limit(mut e, end)
+            if enter {
+                extra_range = side_frame(
+                    mut d.celt,
+                    mut w,
+                    list.slice(data, end, length),
+                    stride,
+                    at,
+                )?
+            }
+        }
+    }
+    if mode != Silk {
+        if d.ready && d.previous != mode && !d.redundant {
+            d.celt = new_celt()
+        }
+        let lm = if mode == Hybrid {
+            2 + (config & 1)
+        } else {
+            config & 3
+        }
+        let mut f = frame_info(lm, 17 * flag(mode == Hybrid), end_band(config), channels, end)
+        celt_frame(mut d.celt, mut w, mut e, mut f, stride, at)?
+    } else if d.previous == Hybrid && !(enter && d.redundant) {
+        // Fade out the old high bands without disturbing any incoming redundancy.
+        let mut silence = entropy.start(b"\xff\xff")
+        let mut f = frame_info(0, 0, end_band(config), channels, 2)
+        f.accumulate = true
+        celt_frame(mut d.celt, mut w, mut silence, mut f, stride, at)?
+    }
+    if end < length && !enter {
+        d.celt = new_celt()
+        extra_range = side_frame(mut d.celt, mut w, list.slice(data, end, length), stride, at)?
+        fade(mut w, stride, at + (samples - 120) * stride, false)
+    }
+    if enter && (d.previous != Silk || d.redundant) {
+        for j in 0u64 .. 120 * stride {
+            w.output[at + j] = w.extra[j]
+        }
+        fade(mut w, stride, at + 120 * stride, true)
+    }
+    d.range = entropy.final_range(e) ^ extra_range
+    d.ready = true
+    d.previous = mode
+    d.redundant = end < length && !enter
+    Ok(())
+}

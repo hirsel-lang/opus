@@ -28,6 +28,7 @@
 pkg opaque scoped type Decoder {
     frame: View[Bytes],
     front: u64,
+    end: u64,
     back: u64,
     window: u64,
     available: u64,
@@ -41,7 +42,7 @@ pkg opaque scoped type Decoder {
 // RFC 6716 section 4.1 allows both readers to touch the same byte.
 // Each independently reads zeros beyond its end of the frame.
 fn forward(mut d: Decoder) -> u64 noalloc {
-    if d.front == list.len(d.frame) {
+    if d.front >= d.end {
         return 0
     }
     let byte: u64 = int.widen(d.frame[d.front])
@@ -73,6 +74,7 @@ pkg fn start(frame: Bytes) -> Decoder in frame noalloc {
         frame: view frame,
         front: order.min(4u64, list.len(frame)),
         back: list.len(frame),
+        end: list.len(frame),
         window: 0,
         available: 0,
         previous: prefix & 255,
@@ -81,6 +83,12 @@ pkg fn start(frame: Bytes) -> Decoder in frame noalloc {
         total_bits: 33,
         corrupt: false,
     )
+}
+
+// Exclude trailing CELT redundancy before the raw-bit reader starts.
+pkg fn limit(mut d: Decoder, end: u64) noalloc {
+    d.end = order.min(d.end, end)
+    d.back = d.end
 }
 
 pkg fn final_range(d: Decoder) -> u64 noalloc {

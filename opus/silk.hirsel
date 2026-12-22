@@ -1,0 +1,330 @@
+// Copyright (c) 2006-2011, Skype Limited. All rights reserved.
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+// - Redistributions of source code must retain the above copyright notice,
+// this list of conditions and the following disclaimer.
+// - Redistributions in binary form must reproduce the above copyright
+// notice, this list of conditions and the following disclaimer in the
+// documentation and/or other materials provided with the distribution.
+// - Neither the name of Internet Society, IETF or IETF Trust, nor the
+// names of specific contributors, may be used to endorse or promote
+// products derived from this software without specific prior written
+// permission.
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
+
+fn si(x: u64) -> i64 noalloc {
+    int.narrow(x)
+}
+
+fn ui(x: i64) -> u64 noalloc {
+    int.narrow(x)
+}
+
+fn clamp(x: i64, lo: i64, hi: i64) -> i64 noalloc {
+    order.max(lo, order.min(hi, x))
+}
+
+fn sat16(x: i64) -> i64 noalloc {
+    clamp(x, -32768, 32767)
+}
+
+fn sat32(x: i64) -> i64 noalloc {
+    clamp(x, -2147483648, 2147483647)
+}
+
+fn wrap(x: i64) -> i64 noalloc {
+    let v: i32 = int.truncate(x)
+    int.widen(v)
+}
+
+fn round_shift(x: i64, bits: i64) -> i64 noalloc {
+    (x + (1i64 << (bits - 1))) >> bits
+}
+
+type Rate {
+    delay: Inline[i64, 7],
+    allpass: Inline[i64, 6],
+    fir: Inline[i64, 8]
+}
+
+fn rate() -> Rate noalloc {
+    Rate(delay: [0; 7], allpass: [0; 6], fir: [0; 8])
+}
+
+type Channel {
+    first: bool,
+    gain_index: i64,
+    gain: i64,
+    nlsf: Inline[i64, 16],
+    lpc: Inline[i64, 16],
+    samples: Inline[i64, 320],
+    rate: Rate
+}
+
+fn channel() -> Channel noalloc {
+    Channel(
+        first: true,
+        gain_index: 10,
+        gain: 65536,
+        nlsf: [0; 16],
+        lpc: [0; 16],
+        samples: [0; 320],
+        rate: rate(),
+    )
+}
+
+pkg opaque type State {
+    mid: Channel,
+    side: Channel,
+    khz: u64,
+    stereo: bool,
+    mid_only: bool,
+    pred: Inline[i64, 2],
+    tail: Inline[i64, 4]
+}
+
+pkg fn initial() -> State noalloc {
+    State(
+        mid: channel(),
+        side: channel(),
+        khz: 0,
+        stereo: false,
+        mid_only: false,
+        pred: [0; 2],
+        tail: [0; 4],
+    )
+}
+
+// Two channels with two lookahead samples each, one channel of pitch
+// history plus current samples, and the 2x resampler with eight FIR taps.
+pkg opaque type Work {
+    pcm: Inline[i64, 644],
+    pitch: Inline[i64, 640],
+    up: Inline[i64, 648],
+    excitation: Inline[i64, 320]
+}
+
+pkg fn scratch() -> Work noalloc {
+    Work(pcm: [0; 644], pitch: [0; 640], up: [0; 648], excitation: [0; 320])
+}
+
+type Format {
+    khz: u64,
+    count: u64,
+    subframes: u64,
+    n: u64,
+    order: u64
+}
+
+fn format(khz: u64, samples: u64) -> Format noalloc {
+    let subframes = if samples == 480 {
+        2u64
+    } else {
+        4u64
+    }
+    Format(
+        khz: khz,
+        count: order.max(1u64, samples / 960),
+        subframes: subframes,
+        n: 5 * khz * subframes,
+        order: if khz == 16 {
+            16
+        } else {
+            10
+        },
+    )
+}
+
+type Flags {
+    vad: u64,
+    redundancy: u64,
+    voiced: bool,
+    lag: i64
+}
+
+fn flags() -> Flags noalloc {
+    Flags(vad: 0, redundancy: 0, voiced: false, lag: 0)
+}
+
+type Parameters {
+    kind: u64,
+    offset: u64,
+    seed: i64,
+    gains: Inline[i64, 4],
+    interp: i64,
+    nlsf: Inline[i64, 16],
+    lag: Inline[u64, 4],
+    taps: Inline[i64, 20],
+    scale: i64
+}
+
+fn parameters() -> Parameters noalloc {
+    Parameters(
+        kind: 0,
+        offset: 0,
+        seed: 0,
+        gains: [0; 4],
+        interp: 4,
+        nlsf: [0; 16],
+        lag: [0; 4],
+        taps: [0; 20],
+        scale: 0,
+    )
+}
+
+fn read_vad(mut e: entropy.Decoder, mut info: Flags, count: u64) noalloc {
+    for i in 0u64 .. count {
+        if entropy.bit_logp(mut e, 1) {
+            info.vad |= 1u64 << i
+        }
+    }
+    if entropy.bit_logp(mut e, 1) {
+        info.redundancy = 1
+    }
+}
+
+fn read_flags(mut e: entropy.Decoder, mut info: Flags, count: u64) noalloc {
+    if info.redundancy != 0 && count > 1 {
+        let table = if count == 2 {
+            LBRR_FLAGS_2_CDF
+        } else {
+            LBRR_FLAGS_3_CDF
+        }
+        info.redundancy = symbol(mut e, table) + 1
+    }
+}
+
+fn skip_repair(mut e: entropy.Decoder, mut w: Work, f: Format, mut info: Flags, i: u64) noalloc {
+    let conditional = i > 0 && info.redundancy & (1u64 << (i - 1)) != 0
+    let p = indices(mut e, f, mut info, true, conditional, !conditional)
+    excitation(mut e, mut w, p, f.n)
+}
+
+fn decode_channel(
+    mut e: entropy.Decoder,
+    mut ch: Channel,
+    mut w: Work,
+    f: Format,
+    mut info: Flags,
+    i: u64,
+    base: u64,
+    resumed: bool,
+) noalloc {
+    let conditional = i != 0 && !resumed
+    let p = indices(mut e, f, mut info, info.vad & (1u64 << i) != 0, conditional, i == 0)
+    excitation(mut e, mut w, p, f.n)
+    synth(mut ch, mut w, f, p, base, conditional)
+}
+
+pkg fn decode(
+    mut e: entropy.Decoder,
+    mut st: State,
+    mut w: Work,
+    khz: u64,
+    samples: u64,
+    stereo: bool,
+    stride: u64,
+    mut output: Inline[f32, 11520],
+    at: u64,
+) noalloc {
+    let f = format(khz, samples)
+    let changed = st.khz != khz
+    let collapse = !stereo && st.stereo && !changed
+    if changed {
+        st.mid = channel()
+    }
+    if stereo && (!st.stereo || changed) {
+        st.side = channel()
+    }
+    if stereo && !st.stereo && stride == 2 {
+        st.pred = [0; 2]
+        st.tail[2] = 0
+        st.tail[3] = 0
+        st.side.rate = st.mid.rate
+    }
+    st.khz = khz
+    st.stereo = stereo
+    let mut mid = flags()
+    let mut side = flags()
+    read_vad(mut e, mut mid, f.count)
+    if stereo {
+        read_vad(mut e, mut side, f.count)
+    }
+    read_flags(mut e, mut mid, f.count)
+    read_flags(mut e, mut side, f.count)
+    // LBRR precedes the normal frames in the same entropy stream. Walk
+    // its indices and pulses without committing any repair synthesis.
+    for i in 0u64 .. f.count {
+        let mask = 1u64 << i
+        if mid.redundancy & mask != 0 {
+            if stereo {
+                let _ = stereo_pred(mut e)
+                if side.redundancy & mask == 0 {
+                    let _ = symbol(mut e, STEREO_ONLY_CODE_MID_CDF)
+                }
+            }
+            skip_repair(mut e, mut w, f, mut mid, i)
+        }
+        if side.redundancy & mask != 0 {
+            skip_repair(mut e, mut w, f, mut side, i)
+        }
+    }
+    for i in 0u64 .. f.count {
+        let mut pred: Inline[i64, 2] = [0; 2]
+        let mut only = false
+        if stereo {
+            pred = stereo_pred(mut e)
+            only = side.vad & (1u64 << i) == 0 && symbol(mut e, STEREO_ONLY_CODE_MID_CDF) != 0
+        }
+        decode_channel(mut e, mut st.mid, mut w, f, mut mid, i, 0, false)
+        if stereo && !only {
+            if st.mid_only {
+                st.side.samples = [0; 320]
+                st.side.lpc = [0; 16]
+                st.side.first = true
+                st.side.gain_index = 10
+            }
+            decode_channel(mut e, mut st.side, mut w, f, mut side, i, 322, st.mid_only)
+        } else if stereo {
+            for j in 0u64 .. f.n {
+                w.pcm[324 + j] = 0
+            }
+        }
+        st.mid_only = only
+        stereo_mix(mut st, mut w, f.n, pred, stereo && stride == 2)
+        let pos = at + i * f.subframes * 240 * stride
+        resample(mut st.mid.rate, mut w, f, 0, mut output, pos, stride)
+        if stride == 2 {
+            if stereo || (collapse && i == 0) {
+                resample(
+                    mut st.side.rate,
+                    mut w,
+                    f,
+                    if stereo {
+                        322
+                    } else {
+                        0
+                    },
+                    mut output,
+                    pos + 1,
+                    2,
+                )
+            } else {
+                for j in 0u64 .. f.subframes * 240 {
+                    output[pos + 2 * j + 1] = output[pos + 2 * j]
+                }
+            }
+        }
+    }
+}

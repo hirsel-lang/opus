@@ -1,9 +1,10 @@
 # hirsel.ai/opus
 
-Native Hirsel CELT decoding for [RFC 6716](https://www.rfc-editor.org/rfc/rfc6716)
+Native Hirsel Opus decoding for [RFC 6716](https://www.rfc-editor.org/rfc/rfc6716)
 with [RFC 8251](https://www.rfc-editor.org/rfc/rfc8251). This workspace has no
-foreign bindings. It decodes 48 kHz mono and stereo CELT packets. SILK, hybrid,
-mode transitions, loss recovery and encoding are still pending.
+foreign bindings. It decodes SILK, hybrid and CELT packets to 48 kHz
+mono or stereo. Loss concealment, FEC recovery, DTX, transitions requiring
+concealment and encoding are still pending.
 Keep live packets on the contained packages.
 
 ## Reading packets
@@ -53,12 +54,33 @@ list.fill(mut pcm, opus.MAX_SAMPLES, 0.0)
 let frames = opus.decode(mut dec, mut work, packet, mut pcm)?
 ```
 
-SILK and hybrid packets, CELT frames shorter than two bytes, and recovery
-requests return `Error(Unsupported(mode))` after input validation.
-Concealment returns `NoHistory` before the first decode and `Unsupported(Celt)`
-afterwards. Treat the first unsupported packet as a break in the stream.
+Frames shorter than two bytes and recovery requests
+return `Error(Unsupported(mode))` after input validation.
+Concealment returns `NoHistory` before the first decode and `Unsupported`
+with the last decoded mode afterwards. Treat the first unsupported packet as a break in the stream.
 Decode commits history and PCM only after every frame succeeds. Reuse
 scratch across streams sequentially. Reset the decoder at a new stream.
+
+## SILK and hybrid limits
+
+SILK reconstructs fixed-point speech at 8, 12 or 16 kHz and resamples to
+48 kHz. Each channel processes at most three 20 ms speech frames per Opus
+frame, with up to four subframes each. A speech frame uses at most 320
+input-rate samples, 16 LPC coefficients and 20 pulse blocks. A block has
+at most ten pulse escapes and four levels of shell splits. The decoder
+reads any repair data before normal speech without synthesizing it.
+
+Each channel keeps 320 past samples, 16 line frequencies, 16 LPC samples
+and 21 resampler values. Shared speech scratch holds 644 channel samples,
+640 pitch values, 648 resampling values and 320 excitation values, all
+`i64`. The two channels reuse the pitch, resampling and excitation arrays.
+
+Hybrid frames share one entropy cursor. CELT starts at band 17 and adds
+its high bands to the 16 kHz speech resampled to 48 kHz. A transition can
+carry a separate 5 ms CELT frame. Scratch reserves 480 `f32` samples for
+this audio. The decoder blends over 120 samples per channel and includes
+the redundant frame’s range in `final_range`. A switch without redundancy
+can still need a concealment fade, which is pending.
 
 ## CELT limits
 

@@ -1,0 +1,219 @@
+// Copyright (c) 2006-2011, Skype Limited. All rights reserved.
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+// - Redistributions of source code must retain the above copyright notice,
+// this list of conditions and the following disclaimer.
+// - Redistributions in binary form must reproduce the above copyright
+// notice, this list of conditions and the following disclaimer in the
+// documentation and/or other materials provided with the distribution.
+// - Neither the name of Internet Society, IETF or IETF Trust, nor the
+// names of specific contributors, may be used to endorse or promote
+// products derived from this software without specific prior written
+// permission.
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
+
+fn symbol(mut e: entropy.Decoder, base: u64) -> u64 noalloc {
+    let point = entropy.frequency(e, 256)
+    let mut high = 256u64
+    // Each model ends at zero. The point is always in 0..255.
+    let mut i = base
+    loop {
+        let low = 256 - ICDF[i]
+        if point < low {
+            entropy.update(mut e, 256 - high, low, 256)
+            return i - base
+        }
+        high = ICDF[i]
+        i += 1
+    }
+}
+
+fn pitch(
+    mut e: entropy.Decoder,
+    mut p: Parameters,
+    f: Format,
+    mut prev: Flags,
+    conditional: bool,
+    scale: bool,
+) noalloc {
+    let mut delta = 0u64
+    if conditional && prev.voiced {
+        delta = symbol(mut e, PITCH_DELTA_CDF)
+    }
+    if delta != 0 {
+        prev.lag += si(delta) - 9
+    } else {
+        let table = if f.khz == 8 {
+            UNIFORM4_CDF
+        } else if f.khz == 12 {
+            UNIFORM6_CDF
+        } else {
+            UNIFORM8_CDF
+        }
+        let coarse = symbol(mut e, PITCH_LAG_CDF)
+        prev.lag = si(coarse * (f.khz / 2) + symbol(mut e, table))
+    }
+    let narrow = f.khz == 8
+    let short = f.subframes == 2
+    let table = if narrow {
+        if short {
+            PITCH_CONTOUR_10_MS_NB_CDF
+        } else {
+            PITCH_CONTOUR_NB_CDF
+        }
+    } else if short {
+        PITCH_CONTOUR_10_MS_CDF
+    } else {
+        PITCH_CONTOUR_CDF
+    }
+    let code = symbol(mut e, table)
+    let per = symbol(mut e, LTP_PER_INDEX_CDF)
+    let models: Inline[u64, 3] = [LTP_GAIN_0_CDF, LTP_GAIN_1_CDF, LTP_GAIN_2_CDF]
+    for k in 0u64 .. f.subframes {
+        let adjust = if narrow {
+            if short {
+                CB_LAGS_STAGE2_10_MS[k * 3 + code]
+            } else {
+                CB_LAGS_STAGE2[k * 11 + code]
+            }
+        } else if short {
+            CB_LAGS_STAGE3_10_MS[k * 12 + code]
+        } else {
+            CB_LAGS_STAGE3[k * 34 + code]
+        }
+        let min = si(2 * f.khz)
+        p.lag[k] = ui(clamp(min + prev.lag + adjust, min, 9 * min))
+        let vector = symbol(mut e, models[per])
+        for j in 0u64 .. 5 {
+            let at = 5 * vector + j
+            let v = if per == 0 {
+                LTP_GAIN_VQ_0[at]
+            } else if per == 1 {
+                LTP_GAIN_VQ_1[at]
+            } else {
+                LTP_GAIN_VQ_2[at]
+            }
+            p.taps[k * 5 + j] = 128 * v
+        }
+    }
+    p.scale = LTPSCALES_TABLE_Q14[
+        if scale {
+            symbol(mut e, LTPSCALE_CDF)
+        } else {
+            0u64
+        }
+    ]
+}
+
+fn indices(
+    mut e: entropy.Decoder,
+    f: Format,
+    mut prev: Flags,
+    active: bool,
+    conditional: bool,
+    scale: bool,
+) -> Parameters noalloc {
+    let mut p = parameters()
+    let kind = if active {
+        symbol(mut e, TYPE_OFFSET_VAD_CDF) + 2
+    } else {
+        symbol(mut e, TYPE_OFFSET_NO_VAD_CDF)
+    }
+    p.kind = kind / 2
+    p.offset = kind % 2
+    for i in 0u64 .. f.subframes {
+        if i == 0 && !conditional {
+            let msb = symbol(mut e, GAIN_CDF + p.kind * 8)
+            p.gains[i] = si(msb * 8 + symbol(mut e, UNIFORM8_CDF))
+        } else {
+            p.gains[i] = si(symbol(mut e, DELTA_GAIN_CDF)) - 4
+        }
+    }
+    read_nlsf(mut e, mut p, f.order)
+    if f.subframes == 4 {
+        p.interp = si(symbol(mut e, NLSF_INTERPOLATION_FACTOR_CDF))
+    }
+    if p.kind == 2 {
+        pitch(mut e, mut p, f, mut prev, conditional, scale)
+    }
+    prev.voiced = p.kind == 2
+    p.seed = si(symbol(mut e, UNIFORM4_CDF))
+    p
+}
+
+fn shell(mut e: entropy.Decoder, mut w: Work, at: u64, total: u64, depth: u64) noalloc {
+    if depth == 0 {
+        w.excitation[at] = si(total)
+        return
+    }
+    let tables: Inline[
+        u64,
+        4,
+    ] = [SHELL_CODE_TABLE0_CDF, SHELL_CODE_TABLE1_CDF, SHELL_CODE_TABLE2_CDF, SHELL_CODE_TABLE3_CDF]
+    let left = if total == 0 {
+        0u64
+    } else {
+        symbol(mut e, tables[depth - 1] + SHELL_CODE_TABLE_OFFSETS[total])
+    }
+    shell(mut e, mut w, at, left, depth - 1)
+    shell(mut e, mut w, at + (1u64 << (depth - 1)), total - left, depth - 1)
+}
+
+fn excitation(mut e: entropy.Decoder, mut w: Work, p: Parameters, n: u64) noalloc {
+    let blocks = (n + 15) / 16
+    let level = symbol(mut e, RATE_LEVELS_CDF + 9 * (p.kind / 2))
+    let mut totals: Inline[u64, 20] = [0; 20]
+    let mut shifts: Inline[u64, 20] = [0; 20]
+    for b in 0u64 .. blocks {
+        let mut sum = symbol(mut e, PULSES_PER_BLOCK_CDF + 18 * level)
+        // On the tenth escape the final CDF row drops its first entry,
+        // so the remaining 17 symbols can only produce counts 0 through 16.
+        while sum == 17 {
+            shifts[b] += 1
+            let skip = if shifts[b] == 10 {
+                1u64
+            } else {
+                0u64
+            }
+            sum = symbol(mut e, PULSES_PER_BLOCK_CDF + 162 + skip)
+        }
+        totals[b] = sum
+    }
+    for b in 0u64 .. blocks {
+        shell(mut e, mut w, 16 * b, totals[b], 4)
+    }
+    for b in 0u64 .. blocks {
+        if shifts[b] != 0 {
+            for j in b * 16 .. b * 16 + 16 {
+                for bit in 0u64 .. shifts[b] {
+                    w.excitation[j] = 2 * w.excitation[j] + si(symbol(mut e, LSB_CDF))
+                }
+            }
+        }
+    }
+    let base = SIGN_CDF + 7 * (2 * p.kind + p.offset)
+    for b in 0u64 .. blocks {
+        let split = 256 - ICDF[base + order.min(totals[b], 6u64)]
+        for j in b * 16 .. b * 16 + 16 {
+            if w.excitation[j] > 0 {
+                if entropy.frequency(e, 256) < split {
+                    entropy.update(mut e, 0, split, 256)
+                    w.excitation[j] = -w.excitation[j]
+                } else {
+                    entropy.update(mut e, split, 256, 256)
+                }
+            }
+        }
+    }
+}

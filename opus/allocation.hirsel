@@ -33,7 +33,7 @@ fn boosts(mut e: entropy.Decoder, mut f: Frame) noalloc {
     let mut budget = signed(8 * f.budget)
     let mut logp = 6u64
     let row = 21 * (2 * f.lm + f.channels - 1)
-    for i in 0u64 .. f.end {
+    for i in f.start .. f.end {
         let n = signed(f.m * width(i))
         let size = n * signed(f.channels)
         f.cap[i] = (CAP[row + i] + 64) * size / 4
@@ -57,7 +57,7 @@ fn boosts(mut e: entropy.Decoder, mut f: Frame) noalloc {
     } else {
         5i64
     }
-    for i in 0u64 .. f.end {
+    for i in f.start .. f.end {
         let n = f.m * width(i)
         f.trim[i] = (signed(f.channels * n * (f.end - i - 1)) * (tilt - 5 - signed(f.lm))) >> 3
         if n == 1 {
@@ -85,7 +85,7 @@ fn interpolate(mut f: Frame, row: u64, fraction: i64) -> i64 noalloc {
     let floor = signed(8 * f.channels)
     let mut sum = 0i64
     let mut active = false
-    for j in 0u64 .. f.end {
+    for j in 0u64 .. f.end - f.start {
         let i = f.end - 1 - j
         let mut n = curve(f, row, i)
         if fraction > 0 {
@@ -110,7 +110,7 @@ fn interpolate(mut f: Frame, row: u64, fraction: i64) -> i64 noalloc {
 fn fine_bits(mut f: Frame) noalloc {
     let floor = signed(8 * f.channels)
     let mut balance = 0i64
-    for i in 0u64 .. f.coded {
+    for i in f.start .. f.coded {
         let n = width(i) * f.m
         let total = f.bits[i] + balance
         let mut bits = order.min(
@@ -179,8 +179,8 @@ fn allocate(mut e: entropy.Decoder, mut f: Frame) noalloc {
     total -= skip
     let mut intensity = 0i64
     let mut dual = 0i64
-    if f.channels == 2 && LOG_FRAC[f.end] <= total {
-        intensity = LOG_FRAC[f.end]
+    if f.channels == 2 && LOG_FRAC[f.end - f.start] <= total {
+        intensity = LOG_FRAC[f.end - f.start]
         total -= intensity
         if total >= 8 {
             dual = 8
@@ -210,13 +210,13 @@ fn allocate(mut e: entropy.Decoder, mut f: Frame) noalloc {
     f.coded = f.end
     loop {
         let j = f.coded - 1
-        if j == 0 || f.boost[j] > 0 {
+        if j == f.start || f.boost[j] > 0 {
             total += skip
             break
         }
         let left = total - used
-        let span = signed(EDGE[f.coded])
-        let rem = order.max(0i64, left % span - signed(EDGE[j]))
+        let span = signed(EDGE[f.coded] - EDGE[f.start])
+        let rem = order.max(0i64, left % span - signed(EDGE[j] - EDGE[f.start]))
         let mut band = f.bits[j] + left / span * signed(width(j)) + rem
         if band >= order.max(f.threshold[j], floor + 8) {
             if entropy.bit_logp(mut e, 1) {
@@ -227,7 +227,7 @@ fn allocate(mut e: entropy.Decoder, mut f: Frame) noalloc {
         }
         used -= f.bits[j] + intensity
         if intensity > 0 {
-            intensity = LOG_FRAC[j]
+            intensity = LOG_FRAC[j - f.start]
         }
         f.bits[j] = if band >= floor {
             floor
@@ -238,17 +238,17 @@ fn allocate(mut e: entropy.Decoder, mut f: Frame) noalloc {
         f.coded -= 1
     }
     if intensity > 0 {
-        f.intensity = entropy.uniform(mut e, f.coded + 1)
+        f.intensity = f.start + entropy.uniform(mut e, f.coded + 1 - f.start)
     }
-    if f.intensity == 0 {
+    if f.intensity <= f.start {
         total += dual
     } else if dual > 0 {
         f.dual = entropy.bit_logp(mut e, 1)
     }
-    let span = signed(EDGE[f.coded])
+    let span = signed(EDGE[f.coded] - EDGE[f.start])
     let per = (total - used) / span
     let mut rem = (total - used) % span
-    for j in 0u64 .. f.coded {
+    for j in f.start .. f.coded {
         let w = signed(width(j))
         let extra = order.min(w, rem)
         f.bits[j] += per * w + extra

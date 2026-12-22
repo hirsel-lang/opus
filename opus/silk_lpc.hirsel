@@ -1,0 +1,301 @@
+// Copyright (c) 2006-2011, Skype Limited. All rights reserved.
+// Copyright (c) 2013, Koen Vos. All rights reserved.
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+// - Redistributions of source code must retain the above copyright notice,
+// this list of conditions and the following disclaimer.
+// - Redistributions in binary form must reproduce the above copyright
+// notice, this list of conditions and the following disclaimer in the
+// documentation and/or other materials provided with the distribution.
+// - Neither the name of Internet Society, IETF or IETF Trust, nor the
+// names of specific contributors, may be used to endorse or promote
+// products derived from this software without specific prior written
+// permission.
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
+
+fn read_nlsf(mut e: entropy.Decoder, mut p: Parameters, n: u64) noalloc {
+    let wide = n == 16
+    let cb1 = if wide {
+        NLSF_CB1_WB_CDF
+    } else {
+        NLSF_CB1_NB_MB_CDF
+    }
+    let cb2 = if wide {
+        NLSF_CB2_WB_CDF
+    } else {
+        NLSF_CB2_NB_MB_CDF
+    }
+    let base = symbol(mut e, cb1 + 32 * (p.kind / 2)) * n
+    let mut pred: Inline[i64, 16] = [0; 16]
+    for i in 0u64 .. n {
+        let j = (base + i) / 2
+        let entry = if wide {
+            NLSF_CB2_SELECT_WB[j]
+        } else {
+            NLSF_CB2_SELECT_NB_MB[j]
+        }
+        let code = entry >> (4 * (i % 2))
+        let k = i + (code & 1) * (n - 1)
+        pred[i] = if wide {
+            NLSF_PRED_WB_Q8[k]
+        } else {
+            NLSF_PRED_NB_MB_Q8[k]
+        }
+        let mut r = si(symbol(mut e, cb2 + 9 * ((code >> 1) & 7))) - 4
+        if r == -4 {
+            r -= si(symbol(mut e, NLSF_EXT_CDF))
+        } else if r == 4 {
+            r += si(symbol(mut e, NLSF_EXT_CDF))
+        }
+        p.nlsf[i] = r
+    }
+    let step = if wide {
+        9830i64
+    } else {
+        11796i64
+    }
+    let mut residual = 0i64
+    for j in 0u64 .. n {
+        let i = n - 1 - j
+        let r = p.nlsf[i]
+        let q = r * 1024 - 102 * int.signum(r)
+        residual = ((residual * pred[i]) >> 8) + ((q * step) >> 16)
+        let idx = base + i
+        let weight = if wide {
+            NLSF_CB1_WB_WGHT_Q9[idx]
+        } else {
+            NLSF_CB1_WGHT_Q9[idx]
+        }
+        let center = if wide {
+            NLSF_CB1_WB_Q8[idx]
+        } else {
+            NLSF_CB1_NB_MB_Q8[idx]
+        }
+        p.nlsf[i] = clamp(center * 128 + residual * 16384 / weight, 0, 32767)
+    }
+    stabilize(mut p.nlsf, n)
+}
+
+fn gap(i: u64, n: u64) -> i64 noalloc {
+    if n == 16 {
+        NLSF_DELTA_MIN_WB_Q15[i]
+    } else {
+        NLSF_DELTA_MIN_NB_MB_Q15[i]
+    }
+}
+
+fn stabilize(mut x: Inline[i64, 16], n: u64) noalloc {
+    for attempt in 0u64 .. 20 {
+        let mut worst = 0i64
+        let mut at = 0u64
+        let mut last = 0i64
+        for i in 0u64 .. n + 1 {
+            let next = if i == n {
+                32768i64
+            } else {
+                x[i]
+            }
+            let room = next - last - gap(i, n)
+            if room < worst {
+                worst = room
+                at = i
+            }
+            last = next
+        }
+        if worst == 0 {
+            return
+        }
+        if at == 0 {
+            x[0] = gap(0, n)
+        } else if at == n {
+            x[n - 1] = 32768 - gap(n, n)
+        } else {
+            let half = gap(at, n) / 2
+            let mut min = half
+            let mut max = 32768 - half
+            for i in 0u64 .. at {
+                min += gap(i, n)
+            }
+            for i in at + 1 .. n + 1 {
+                max -= gap(i, n)
+            }
+            let center = clamp(round_shift(x[at] + x[at - 1], 1), min, max)
+            x[at - 1] = center - half
+            x[at] = x[at - 1] + gap(at, n)
+        }
+    }
+    for i in 1u64 .. n {
+        let mut j = i
+        let val = x[i]
+        while j > 0 && x[j - 1] > val {
+            x[j] = x[j - 1]
+            j -= 1
+        }
+        x[j] = val
+    }
+    let mut floor = 0i64
+    for i in 0u64 .. n {
+        x[i] = order.max(x[i], floor + gap(i, n))
+        floor = x[i]
+    }
+    let mut ceiling = 32768i64
+    for k in 0u64 .. n {
+        let i = n - 1 - k
+        x[i] = order.min(x[i], ceiling - gap(i + 1, n))
+        ceiling = x[i]
+    }
+}
+
+// Form even and odd LPC polynomials from the reordered line frequencies.
+fn poly(cos: Inline[i64, 16], start: u64, half: u64) -> Inline[i64, 9] noalloc {
+    let mut a: Inline[i64, 9] = [0; 9]
+    a[0] = 65536
+    a[1] = -cos[start]
+    for k in 1u64 .. half {
+        let x = cos[2 * k + start]
+        a[k + 1] = 2 * a[k - 1] - round_shift(x * a[k], 16)
+        let mut j = k
+        while j > 1 {
+            a[j] += a[j - 2] - round_shift(x * a[j - 1], 16)
+            j -= 1
+        }
+        a[1] -= x
+    }
+    a
+}
+
+fn expand(mut a: Inline[i64, 16], n: u64, chirp: i64) noalloc {
+    let mut scale = chirp
+    for i in 0u64 .. n {
+        a[i] = (scale * a[i]) >> 16
+        scale += round_shift(scale * (chirp - 65536), 16)
+    }
+}
+
+fn shift32(x: i64, bits: i64) -> i64 noalloc {
+    if bits >= 32 {
+        return 0
+    }
+    if bits >= 0 {
+        return x >> bits
+    }
+    sat32(x * (1i64 << (-bits)))
+}
+
+fn headroom(x: i64) -> i64 noalloc {
+    let bits: i64 = int.widen(int.leading_zeros(ui(x)))
+    bits - 33
+}
+
+fn inverse_gain(x: i64, q: i64) -> i64 noalloc {
+    let h = headroom(x)
+    let normalized = x << h
+    let inv = 536870911 / (normalized >> 16)
+    let err = 8 * (536870912 - ((normalized * inv) >> 16))
+    shift32(inv * 65536 + ((err * inv) >> 16), 61 - h - q)
+}
+
+fn stable_lpc(a: Inline[i64, 16], n: u64) -> bool noalloc {
+    let mut t: Inline[i64, 16] = [0; 16]
+    let mut dc = 0i64
+    for i in 0u64 .. n {
+        dc += a[i]
+        t[i] = a[i] * 4096
+    }
+    if dc >= 4096 {
+        return false
+    }
+    let mut gain = 1073741824i64
+    for j in 0u64 .. n {
+        let k = n - 1 - j
+        if int.abs(t[k]) > 16773022 {
+            return false
+        }
+        let rc = -128 * t[k]
+        let mult = 1073741824 - ((rc * rc) >> 32)
+        gain = ((gain * mult) >> 32) * 4
+        if gain < 107374 {
+            return false
+        }
+        let bits = 31 - headroom(mult)
+        let inv = inverse_gain(mult, bits + 30)
+        for i in 0u64 .. (k + 1) / 2 {
+            let x = t[i]
+            let y = t[k - 1 - i]
+            let next = round_shift(sat32(x - round_shift(y * rc, 31)) * inv, bits)
+            let other = round_shift(sat32(y - round_shift(x * rc, 31)) * inv, bits)
+            if next != sat32(next) || other != sat32(other) {
+                return false
+            }
+            t[i] = next
+            t[k - 1 - i] = other
+        }
+    }
+    true
+}
+
+fn lpc(x: Inline[i64, 16], n: u64) -> Inline[i64, 16] noalloc {
+    let wb: Inline[u64, 16] = [0, 15, 8, 7, 4, 11, 12, 3, 2, 13, 10, 5, 6, 9, 14, 1]
+    let nb: Inline[u64, 10] = [0, 9, 6, 3, 4, 5, 8, 1, 2, 7]
+    let mut cos: Inline[i64, 16] = [0; 16]
+    for k in 0u64 .. n {
+        let i = ui(x[k]) >> 8
+        let base = LSFCOSTAB_FIX_Q12[i]
+        let delta = LSFCOSTAB_FIX_Q12[i + 1] - base
+        let at = if n == 16 {
+            wb[k]
+        } else {
+            nb[k]
+        }
+        cos[at] = round_shift(base * 256 + delta * (x[k] & 255), 4)
+    }
+    let p = poly(cos, 0, n / 2)
+    let q = poly(cos, 1, n / 2)
+    let mut a: Inline[i64, 16] = [0; 16]
+    for i in 0u64 .. n / 2 {
+        let sum = p[i + 1] + p[i]
+        let diff = q[i + 1] - q[i]
+        a[i] = -diff - sum
+        a[n - 1 - i] = diff - sum
+    }
+    for pass in 0u64 .. 10 {
+        let mut max = 0i64
+        let mut at = 0u64
+        for i in 0u64 .. n {
+            if int.abs(a[i]) > max {
+                max = int.abs(a[i])
+                at = i
+            }
+        }
+        max = order.min(163838i64, round_shift(max, 5))
+        if max <= 32767 {
+            break
+        }
+        expand(mut a, n, 65470 - ((max - 32767) * 16384) / ((max * si(at + 1)) >> 2))
+    }
+    let mut result: Inline[i64, 16] = [0; 16]
+    for i in 0u64 .. n {
+        result[i] = sat16(round_shift(a[i], 5))
+    }
+    for k in 0i64 .. 16 {
+        if stable_lpc(result, n) {
+            break
+        }
+        expand(mut a, n, 65536 - (2i64 << k))
+        for i in 0u64 .. n {
+            result[i] = sat16(round_shift(a[i], 5))
+        }
+    }
+    result
+}

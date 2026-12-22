@@ -1,0 +1,188 @@
+// Copyright (c) 2006-2011, Skype Limited. All rights reserved.
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+// - Redistributions of source code must retain the above copyright notice,
+// this list of conditions and the following disclaimer.
+// - Redistributions in binary form must reproduce the above copyright
+// notice, this list of conditions and the following disclaimer in the
+// documentation and/or other materials provided with the distribution.
+// - Neither the name of Internet Society, IETF or IETF Trust, nor the
+// names of specific contributors, may be used to endorse or promote
+// products derived from this software without specific prior written
+// permission.
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
+fn ratio(a: i64, b: i64) -> i64 noalloc {
+    let ha = headroom(a)
+    let hb = headroom(b)
+    let x = a << ha
+    let y = b << hb
+    let inv = 536870911 / (y >> 16)
+    let first = (x * inv) >> 16
+    let residual = wrap(x - 8 * ((y * first) >> 32))
+    shift32(first + ((residual * inv) >> 16), 13 + ha - hb)
+}
+
+fn gain(mut ch: Channel, code: i64, absolute: bool) -> i64 noalloc {
+    let prev = ch.gain_index
+    let threshold = 8 + prev
+    let value = if absolute {
+        order.max(code, prev - 16)
+    } else if code > threshold {
+        prev + 2 * code - threshold
+    } else {
+        prev + code
+    }
+    ch.gain_index = clamp(value, 0, 63)
+    let log = ((1907825 * ch.gain_index) >> 16) + 2090
+    if log >= 3967 {
+        return 2147483647
+    }
+    let base = 1i64 << (log >> 7)
+    let frac = log & 127
+    base + (base >> 7) * (frac + ((frac * (128 - frac) * (-174)) >> 16))
+}
+
+fn unpack_excitation(mut w: Work, p: Parameters, n: u64) noalloc {
+    let offsets: Inline[i64, 4] = [100, 240, 32, 100]
+    let offset = offsets[2 * (p.kind / 2) + p.offset] * 16
+    let mut seed = p.seed
+    for i in 0u64 .. n {
+        let pulse = w.excitation[i]
+        seed = wrap(907633515 + 196314165 * seed)
+        let val = pulse * 16384 - int.signum(pulse) * 1280 + offset
+        w.excitation[i] = if seed < 0 {
+            -val
+        } else {
+            val
+        }
+        seed = wrap(seed + pulse)
+    }
+}
+
+fn past(ch: Channel, w: Work, base: u64, mem: u64, i: u64) -> i64 noalloc {
+    if i < mem {
+        ch.samples[i]
+    } else {
+        w.pcm[base + 2 + i - mem]
+    }
+}
+
+// History spans 20 ms. Even the longest lag (18 ms) leaves space for
+// the two lookbehind taps and the 10- or 16-sample LPC filter.
+fn rewhiten(
+    ch: Channel,
+    mut w: Work,
+    base: u64,
+    mem: u64,
+    start: u64,
+    lag: u64,
+    a: Inline[i64, 16],
+    n: u64,
+    inv: i64,
+) noalloc {
+    for j in mem + start - lag - 2 .. mem + start {
+        let mut acc = past(ch, w, base, mem, j) * 4096
+        for k in 0u64 .. n {
+            acc -= past(ch, w, base, mem, j - 1 - k) * a[k]
+        }
+        let residual = sat16(round_shift(wrap(acc), 12))
+        w.pitch[j] = (residual * inv) >> 16
+    }
+}
+
+fn synth(
+    mut ch: Channel,
+    mut w: Work,
+    f: Format,
+    p: Parameters,
+    base: u64,
+    conditional: bool,
+) noalloc {
+    // Excitation and LPC state are Q14, pitch memory Q15, gains Q16.
+    unpack_excitation(mut w, p, f.n)
+    let last = lpc(p.nlsf, f.order)
+    let interp = !ch.first && p.interp < 4
+    let mut a = last
+    if interp {
+        let mut first: Inline[i64, 16] = [0; 16]
+        for j in 0u64 .. f.order {
+            first[j] = ch.nlsf[j] + ((p.interp * (p.nlsf[j] - ch.nlsf[j])) >> 2)
+        }
+        a = lpc(first, f.order)
+    }
+    ch.nlsf = p.nlsf
+    ch.first = false
+    let len = f.khz * 5
+    let mem = f.khz * 20
+    let mut lpc_mem = ch.lpc
+    for k in 0u64 .. f.subframes {
+        if k == 2 {
+            a = last
+        }
+        let start = k * len
+        let lag = p.lag[k]
+        let g = gain(mut ch, p.gains[k], k == 0 && !conditional)
+        let adj = if ch.gain == g {
+            65536i64
+        } else {
+            ratio(ch.gain, g)
+        }
+        ch.gain = g
+        if adj != 65536 {
+            for j in 0u64 .. 16 {
+                lpc_mem[j] = wrap((adj * lpc_mem[j]) >> 16)
+            }
+        }
+        if p.kind == 2 {
+            if k == 0 || (k == 2 && interp) {
+                let mut inv = inverse_gain(g, 47)
+                if k == 0 {
+                    inv = wrap(4 * ((inv * p.scale) >> 16))
+                }
+                rewhiten(ch, mut w, base, mem, start, lag, a, f.order, inv)
+            } else if adj != 65536 {
+                for j in mem + start - lag - 2 .. mem + start {
+                    w.pitch[j] = wrap((w.pitch[j] * adj) >> 16)
+                }
+            }
+        }
+        for j in start .. start + len {
+            let mut residual = w.excitation[j]
+            if p.kind == 2 {
+                let mut long = 2i64
+                for tap in 0u64 .. 5 {
+                    long += (w.pitch[mem + j - lag + 2 - tap] * p.taps[5 * k + tap]) >> 16
+                }
+                residual = wrap(residual + long * 2)
+                w.pitch[mem + j] = wrap(2 * residual)
+            }
+            let mut short = si(f.order / 2)
+            for i in 0u64 .. f.order {
+                short += (lpc_mem[(j + 15 - i) % 16] * a[i]) >> 16
+            }
+            let sample = sat32(residual + sat32(wrap(short) * 16))
+            lpc_mem[j % 16] = sample
+            w.pcm[base + 2 + j] = sat16(round_shift(wrap((sample * (g >> 6)) >> 16), 8))
+        }
+    }
+    for j in 0u64 .. 16 {
+        ch.lpc[j] = lpc_mem[(j + f.n) % 16]
+    }
+    for j in 0u64 .. mem - f.n {
+        ch.samples[j] = ch.samples[j + f.n]
+    }
+    for j in 0u64 .. f.n {
+        ch.samples[mem - f.n + j] = w.pcm[base + 2 + j]
+    }
+}

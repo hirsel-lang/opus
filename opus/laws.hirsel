@@ -317,3 +317,168 @@ fn law_celt_bit_budgets() {
         }
     }
 }
+
+// Stock Xiph 1.5.2 VoIP CBR, voice signal, 20 ms of PCM16 at 48 kHz.
+// Left 16000*sin(.047*t), right 10000*cos(.037*t). Decode each packet twice.
+fn check_speech(packet: Bytes, stride: u64, expected: u64, reference: Inline[f32, 16]) {
+    let mut d = opus.decoder(
+        if stride == 1 {
+            Mono
+        } else {
+            Stereo
+        },
+    )
+    let mut work = opus.scratch()
+    let mut pcm: List[f32] = list.new()
+    list.fill(mut pcm, 1920 * stride + 1, 0.5)
+    let mut p = opus.packet()
+    assert(opus.parse(mut p, packet) == Ok(960))
+    let mut short: Bytes = list.new()
+    list.push(mut short, (packet[0] & 252) | 2)
+    let size: u8 = int.narrow(p.lengths[0])
+    list.push(mut short, size)
+    list.append(mut short, list.slice(packet, p.payload, p.payload + p.lengths[0]))
+    for pass in 0u64 .. 2 {
+        for k in 0u64 .. 2 {
+            let decoded = bound bytes 0 {
+                opus.decode(mut d, mut work, packet, mut pcm)
+            }
+            assert(result.unwrap(decoded) == Ok(960))
+            assert(opus.final_range(d) == expected)
+            for i in 0u64 .. 8 {
+                let v = pcm[stride * (125 + i * 119) + i % stride]
+                assert(float.lt(float.abs(v - reference[8 * k + i]), 0.000002))
+            }
+            assert(float.eq(pcm[960 * stride], 0.5))
+            // A legal first frame followed by a missing second frame must
+            // commit neither samples nor state before the next decode.
+            for j in 0u64 .. 960 * stride {
+                let _ = list.set(mut pcm, j, 0.5)
+            }
+            assert(opus.decode(mut d, mut work, short, mut pcm) == Error(Unsupported(p.mode)))
+            assert(opus.final_range(d) == expected)
+            for v in pcm {
+                assert(float.eq(v, 0.5))
+            }
+        }
+        opus.reset(mut d)
+        assert(opus.final_range(d) == 0)
+    }
+}
+
+@test
+fn law_silk_resampling() {
+    // 12 kbit/s mono at narrow, medium and wide bandwidths.
+    check_speech(
+        b"\x08\x83\xf9\x02\x47\x2a\x92\x35\x48\x68\xda\x9d\x55\xad\x76\xaf\x20\x83\x89\xf5\x77\x47\x1a\xf8\xc7\x22\xac\xda\xb0\xf0",
+        1,
+        37407968,
+        [
+            -0.0067138672,
+            -0.0000915527,
+            0.1781005859,
+            0.3571472168,
+            0.4014892578,
+            0.1832580566,
+            -0.1320190430,
+            -0.3754882812,
+            -0.2628479004,
+            -0.0643615723,
+            0.2138061523,
+            0.3928527832,
+            0.4103393555,
+            0.1783447266,
+            -0.1370544434,
+            -0.3767700195,
+        ],
+    )
+    check_speech(
+        b"\x2b\x01\x83\x9d\x1f\x83\x18\xe4\xdf\xf1\x45\x59\x45\xbc\xf9\x51\xe0\xc2\x8a\x9c\x7e\xd8\x5a\xcc\x75\x6b\x96\x72\x58\x63",
+        1,
+        142307100,
+        [
+            -0.0014343262,
+            -0.0021667480,
+            0.0119934082,
+            0.2905578613,
+            0.4360961914,
+            0.2585449219,
+            0.0485534668,
+            -0.2432861328,
+            -0.0150451660,
+            -0.0006713867,
+            0.0118713379,
+            0.2910766602,
+            0.4365234375,
+            0.2587890625,
+            0.0488891602,
+            -0.2435913086,
+        ],
+    )
+    check_speech(
+        b"\x4b\x41\x02\x83\x6f\x68\x34\x16\x32\xd7\x78\x9f\xe0\xa2\xf1\x17\x52\x6a\x23\x8d\xd7\x9a\x68\x11\xea\x66\x5a\x20\x00\x00",
+        1,
+        454139946,
+        [
+            0.0041809082,
+            -0.0080566406,
+            0.1116027832,
+            0.2650756836,
+            0.3009033203,
+            0.1958618164,
+            -0.0386047363,
+            -0.3218383789,
+            0.1319885254,
+            0.0161743164,
+            0.1165466309,
+            0.2673034668,
+            0.3027343750,
+            0.1959838867,
+            -0.0375976562,
+            -0.3206481934,
+        ],
+    )
+}
+
+@test
+fn law_hybrid_stereo() {
+    // 40 kbit/s fullband stereo.
+    check_speech(
+        b"\x7c\xac\x90\x49\x33\xce\x81\x69\xd1\xfb\xa4\xfc\xa7\x54\x4c\x93\x54\x64\xa0\x12\x81\x42\x8c\x9e\xda\xcd\xa2\x39\xf3\x29\x18\x6b\x77\x8b\xe4\x60\xfe\xe9\x42\xd7\x8f\x5c\x60\x6f\x07\x68\x90\xfd\x62\xcf\xa4\x4b\x99\x2b\xdb\x16\x15\x4b\x79\x4d\x86\xd4\x57\x2c\x79\xbb\x4e\xca\xa6\x9c\x72\xeb\x96\x12\xd6\x65\x06\xb0\x74\x2a\x0e\x58\xb5\xfb\x0c\x9c\x69\xdc\x60\x29\x4c\xdd\xab\x5f\xa0\xe2\x3d\x7d\xef\x91",
+        2,
+        1340642560,
+        [
+            0.0093696145,
+            -0.0017459807,
+            -0.0434863530,
+            0.2242120802,
+            0.3718261719,
+            -0.3349609375,
+            -0.1125488281,
+            0.2174377441,
+            0.1275031418,
+            0.0066993316,
+            -0.0339034423,
+            0.2373956889,
+            0.4045715332,
+            -0.4419860840,
+            -0.1591796875,
+            0.2983093262,
+        ],
+    )
+}
+
+@test
+fn law_redundant_tail() {
+    // Limit both readers after range initialization, including a front
+    // cursor already beyond the new boundary. Preserve the prefix state.
+    let mut a = entropy.start(b"\x23\x45\x67\x89\xab\xcd")
+    let mut b = entropy.start(b"\x23\x45\x67\x89")
+    entropy.limit(mut a, 2)
+    assert(entropy.raw(mut a, 16) == 0x2345)
+    assert(entropy.raw(mut a, 8) == 0)
+    for i in 0u64 .. 48 {
+        assert(entropy.bit_logp(mut a, 1) == entropy.bit_logp(mut b, 1))
+    }
+    assert(entropy.final_range(a) == entropy.final_range(b))
+}

@@ -91,9 +91,11 @@ fn new_celt() -> CeltState noalloc {
 type Frame {
     lm: u64,
     m: u64,
+    start: u64,
     end: u64,
     channels: u64,
     budget: u64,
+    accumulate: bool,
     transient: bool,
     silence: bool,
     spread: u64,
@@ -113,15 +115,15 @@ type Frame {
     post: Filter
 }
 
-fn frame_info(config: u64, channels: Channels, length: u64) -> Frame noalloc {
-    let ends: Inline[u64, 4] = [13, 17, 19, 21]
-    let lm = config & 3
+fn frame_info(lm: u64, start: u64, end: u64, channels: Channels, length: u64) -> Frame noalloc {
     Frame(
         lm: lm,
         m: 1u64 << lm,
-        end: ends[(config - 16) / 4],
+        start: start,
+        end: end,
         channels: 1 + flag(channels == Stereo),
         budget: length * 8,
+        accumulate: start != 0,
         transient: false,
         silence: false,
         spread: 2,
@@ -179,7 +181,7 @@ fn history(mut st: CeltState, f: Frame) noalloc {
         }
     }
     for i in 0u64 .. 42 {
-        if i % 21 >= f.end {
+        if i % 21 < f.start || i % 21 >= f.end {
             st.energy[i] = 0.0
             st.prev[i] = -28.0
             st.older[i] = -28.0
@@ -195,15 +197,11 @@ fn history(mut st: CeltState, f: Frame) noalloc {
 fn celt_frame(
     mut st: CeltState,
     mut work: Scratch,
-    data: Bytes,
+    mut e: entropy.Decoder,
+    mut f: Frame,
     output_channels: u64,
     at: u64,
 ) -> Result[(), Error] noalloc {
-    if list.len(data) <= 1 {
-        return Error(Unsupported(Celt))
-    }
-    let mut e = entropy.start(data)
-    let mut f = frame_info(work.layout.config, work.layout.channels, list.len(data))
     header(mut e, mut st, mut f)
     allocate(mut e, mut f)
     refine(mut e, mut st, f)
