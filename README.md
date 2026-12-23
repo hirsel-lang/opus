@@ -1,8 +1,8 @@
 # `hirsel.ai/opus_native` and `hirsel.ai/opus_dnn`
 
 Opus 1.5.2 VoIP encoding and decoding at 48 kHz, in mono or stereo, shipped as
-pinned Contained WebAssembly SIMD128 modules (zero `Foreign` authority). Codec
-state belongs to the task that opens it.
+pinned Contained WebAssembly SIMD128 modules. Codec state belongs to the task that
+opens it.
 
 ## Packages
 
@@ -14,9 +14,12 @@ state belongs to the task that opens it.
   --enable-osce` and Xiph's model weights. Decoder complexity 5 enables deep
   PLC, 6 selects LACE and 7 or higher selects NoLACE on wideband SILK frames.
 
-Tests and programs declare the `Foreign[Opus]` entry binding in their manifests;
-because both modules are `Contained`, consumers bind them with `authority: []`
-and need no CLI `--grant Foreign=...`.
+A consumer binds either package with `authority: [Foreign]`: the compiler counts a
+Contained module as `Foreign` too, and refuses `authority: []` (CAP-10). A program lists
+`Foreign("hirsel.ai/opus_native@1/opus_native/Opus")` in its manifest grants, takes
+`Foreign[opus_native.Opus]` in `main` and runs without a `--grant` flag. Tests that take it
+need `hirsel test --grant Foreign=hirsel.ai/opus_native@1/opus_native/Opus`.
+For `opus_dnn` the name is `hirsel.ai/opus_dnn@1/opus_dnn/Opus`.
 
 The separate [native Hirsel package](opus/README.md) decodes mono and stereo
 SILK, hybrid and CELT packets at 48 kHz. It supports DTX, concealment and
@@ -40,8 +43,8 @@ hirsel check . --frozen
 hirsel check opus_dnn --frozen
 hirsel audit . --frozen
 hirsel audit opus_dnn --frozen
-hirsel test . --all --locked
-hirsel test opus_dnn --all --locked
+hirsel test . --all --locked --grant Foreign=hirsel.ai/opus_native@1/opus_native/Opus
+hirsel test opus_dnn --all --locked --grant Foreign=hirsel.ai/opus_dnn@1/opus_dnn/Opus
 scripts/test-rfc8251.sh /tmp/rfc8251-work
 OPUS_RFC8251_DIR=/tmp/rfc8251-work/opus_newvectors scripts/test-neural.sh /tmp/neural-work
 ```

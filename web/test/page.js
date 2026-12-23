@@ -85,7 +85,7 @@ export async function run() {
     dnnLeanDec: b64(dnnLeanDec), memory, refusals, released, pin, discard: await discard() };
 }
 
-// FFI-13/14 on the host: a trap discards the instance, keeps exclusive loans,
+// A trap discards the instance, keeps exclusive loans,
 // orphans its handles, and the next call instantiates a fresh generation.
 async function discard() {
   const kind = 'local%2Ft@1/t/K';

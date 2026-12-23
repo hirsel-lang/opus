@@ -93,7 +93,6 @@ pipe directions away from the render thread. Discard partial or late
 output, retire the failed stream epoch and reap the child on timeout,
 malformed reply or exit. Use a fresh child for a new trust boundary.
 
-The offline driver exercised functional equivalence and separate
-address spaces. It does not ship a host supervisor, enforce a Darwin
+This directory does not ship a host supervisor, enforce a Darwin
 process memory ceiling or establish production parity with the contained
 WebAssembly modules. Live traffic stays on the contained codecs.

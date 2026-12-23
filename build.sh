@@ -78,7 +78,7 @@ build_variant() {
         -I "$vstage" -I "$opus" -I "$opus/include" \
         "$root/c/hirsel_opus.c" "$opus/.libs/libopus.a" \
         -Wl,--strip-all -Wl,-z,stack-size=524288 "${exports[@]}" -o "$vstage/out.wasm"
-    # The manifest binds no imports, so the module must have none (FFI-11).
+    # The manifest binds no imports, so the module must have none.
     if grep -q wasi_snapshot_preview1 "$vstage/out.wasm"; then
         printf '%s imports WASI functions\n' "$variant" >&2
         exit 1

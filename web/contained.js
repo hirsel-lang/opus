@@ -1,8 +1,7 @@
-// Browser host for a Hirsel contained foreign module (docs/spec/foreign.md
-// FFI-11..FFI-14): pin and shape admission, no imports, copied loans,
+// Browser host for a Hirsel contained foreign module: pin and shape admission, no imports, copied loans,
 // per-instance handles with generations, and discard on trap.
 //
-// Hirsel gap: the Hirsel web runtime has no contained host, and a compute
+// The Hirsel web runtime has no contained host, and a compute
 // export cannot carry Foreign, so the shell instantiates the module itself.
 // This host enforces no byte limit and no step bound (V8 has no fuel), and
 // V8 does not canonicalize NaNs inside the module as Wasmtime does.
@@ -25,7 +24,7 @@ function trapText(err) {
   return null;
 }
 
-// Section ids of a core module, to refuse a start section (FFI-11).
+// Section ids of a core module, to refuse a start section.
 function sectionIds(bytes) {
   const ids = [];
   let at = 8;
