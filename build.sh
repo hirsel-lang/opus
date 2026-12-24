@@ -53,9 +53,6 @@ build_variant() {
     grep -q vec_wasm.h "$opus/dnn/vec.h"
 
     mkdir -p "$(dirname "$out_wasm")"
-    if [[ ! -f $out_wasm ]]; then
-        : > "$out_wasm"
-    fi
     "$compiler" inspect "$pkg_dir" --foreign-header "$foreign_mod" "${extra_args[@]}" > "$vstage/native.h"
     "$compiler" inspect "$pkg_dir" --foreign-abi "$foreign_mod" "${extra_args[@]}" > "$vstage/abi.txt"
 
@@ -91,7 +88,7 @@ build_variant() {
         { print }
         END { if (pins != 1) exit 1 }
     ' "$manifest" > "$vstage/hirsel.hdata"
-    cp "$vstage/out.wasm" "$out_wasm"
+    install -m 644 "$vstage/out.wasm" "$out_wasm"
     cp "$vstage/hirsel.hdata" "$manifest"
     printf 'built %s: %s (%s bytes)\n' "$variant" "$pin" "$(wc -c < "$out_wasm")"
 }
