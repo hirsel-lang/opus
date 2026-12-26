@@ -853,6 +853,51 @@ fn playout_digest(gap: u64) -> u64 {
     digest
 }
 
+// Compare single-frame CELT state with the full packet transaction.
+// The same two frames must agree through a mixed-duration gap and recovery.
+fn stereo_playout() {
+    let packet = tones()
+    let mut first: Bytes = list.new()
+    let mut second: Bytes = list.new()
+    list.append(mut first, b"\xe4")
+    list.append(mut first, list.slice(packet, 1, 30))
+    list.append(mut second, b"\xe4")
+    list.append(mut second, list.slice(packet, 30, 59))
+    let mut joined = opus.decoder(Stereo)
+    let mut split = opus.decoder(Stereo)
+    let mut w = opus.scratch()
+    let mut a = storage()
+    let mut b = storage()
+    let measured = bound bytes 0 {
+        for pass in 0u64 .. 3 {
+            assert(opus.decode(mut joined, mut w, packet, mut a) == Ok(240))
+            assert(opus.decode(mut split, mut w, first, mut b) == Ok(120))
+            for i in 0u64 .. 240 {
+                assert(float.to_bits32(a[i]) == float.to_bits32(b[i]))
+            }
+            assert(opus.decode(mut split, mut w, second, mut b) == Ok(120))
+            for i in 0u64 .. 240 {
+                assert(float.to_bits32(a[240 + i]) == float.to_bits32(b[i]))
+            }
+            assert(opus.final_range(joined) == opus.final_range(split))
+            if pass == 0 {
+                for step in 0u64 .. 4 {
+                    let n = 120u64 << step
+                    assert(opus.conceal(mut joined, mut w, n, mut a) == Ok(n))
+                    assert(opus.conceal(mut split, mut w, n, mut b) == Ok(n))
+                    for i in 0u64 .. 2 * n {
+                        assert(float.to_bits32(a[i]) == float.to_bits32(b[i]))
+                    }
+                }
+            } else if pass == 1 {
+                opus.reset(mut joined)
+                opus.reset(mut split)
+            }
+        }
+    }
+    let _ = result.unwrap(measured)
+}
+
 // Full PCM from the scalar CELT decoder at 937307fe, including the
 // late packet after each gap and the return from DTX.
 @test
@@ -873,4 +918,5 @@ fn voice_loss_playout() {
     for gap in 1u64 .. 9 {
         assert(playout_digest(gap) == expected[gap - 1])
     }
+    stereo_playout()
 }

@@ -267,3 +267,40 @@ The `voice_loss_playout` law checks full PCM against the scalar decoder
 for one to eight missed blocks, including late delivery and CELT FEC
 fallback. The separate `--voice` stock probes cover hybrid and CELT.
 Synthetic input and bit comparisons do not measure listening quality.
+
+### Standard PLC follow-up, 26 December 2026
+
+The unchanged `--voice-plc` workload ran against
+`ced1e4b44b7c4909c7d8aab32f53dcf98256854c` and this revision. Both
+used release kit `fc70561a6a` on CPU 11 of the same shared Linux
+i9-13900. Values are median µs/block across five interleaved A/B
+pairs, with the same class counts as above.
+
+| Class | ced1e4b4 | Optimized |
+| --- | ---: | ---: |
+| No gaps | 31.645 | 30.396 |
+| Speech | 31.570 | 30.345 |
+| Single loss | 46.068 | 28.353 |
+| Burst loss | 26.170 | 13.684 |
+| Loss after silence | 18.461 | 18.132 |
+| DTX | 17.083 | 15.295 |
+| Recovery | 31.721 | 30.194 |
+| Encoded silence and refresh | 49.328 | 47.641 |
+
+CPU samples pointed to correlation and extrapolation. The tone often
+stopped LPC estimation after one tap. The decoder now computes lags in
+groups as needed, reuses samples across adjacent correlations and skips
+zero taps when the result is bit-preserving. Single CELT frames without
+a mode change save only CELT state for rollback. Standard `VoiceLost`
+beat speech in all five pairs (28.333–28.359 vs 30.266–30.443 µs).
+There is no alternate playout policy. Signals requiring higher-order
+prediction still run the full filter and may cost more than speech.
+
+Median whole-process user instructions fell from 6,485,193,481 to
+5,899,212,135 and task-clock from 310.17 to 266.50 ms. All ten runs
+returned checksum 2302384413 and zero funded bytes. Separate exact
+memory profiles found 28 allocations and 18,800 bytes per arm outside
+decode, with zero dropped records. The stock six-stream `--voice` run
+returned checksum 12454587331075 with zero misses and zero funded bytes.
+The focused law also compares stereo split and joined frames through
+120, 240, 480 and 960 samples of consecutive loss, recovery and reset.

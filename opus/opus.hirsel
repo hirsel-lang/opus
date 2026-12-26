@@ -92,8 +92,21 @@ fn decode_parsed(
     data: Bytes,
     stride: u64,
 ) -> Result[(), Error] noalloc {
-    let mut state = d
     let mut at = work.layout.payload
+    // Without a mode change, only CELT state is touched before a
+    // single frame can refuse. Stream metadata commits on success.
+    if d.previous == Celt && work.layout.mode == Celt && work.layout.count == 1 {
+        let end = at + work.layout.lengths[0]
+        let prior = d.celt
+        match decode_frame(mut d, mut work, list.slice(data, at, end), stride, 0, false) {
+            Ok(()) => return Ok(()),
+            Error(err) => {
+                d.celt = prior
+                return Error(err)
+            },
+        }
+    }
+    let mut state = d
     let mut offset = 0u64
     for i in 0u64 .. work.layout.count {
         let end = at + work.layout.lengths[i]

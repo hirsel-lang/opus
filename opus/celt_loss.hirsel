@@ -39,13 +39,19 @@ fn correlations(
     let mut b = 0.0f32
     let mut c = 0.0f32
     let mut d = 0.0f32
+    let mut x0 = x[start]
+    let mut x1 = x[start + 1]
+    let mut x2 = x[start + 2]
     for j in 0u64 .. count {
-        let at = start + j
         let v = x[reference + j]
-        a += x[at] * v
-        b += x[at + 1] * v
-        c += x[at + 2] * v
-        d += x[at + 3] * v
+        let x3 = x[start + j + 3]
+        a += x0 * v
+        b += x1 * v
+        c += x2 * v
+        d += x3 * v
+        x0 = x1
+        x1 = x2
+        x2 = x3
     }
     [a, b, c, d]
 }
@@ -62,19 +68,19 @@ fn prediction(x: Inline[f32, 1920], n: u64) -> Inline[f32, 24] noalloc {
     if !float.lt(1e-10f32, error) {
         return a
     }
-    for group in 0u64 .. n / 4 {
-        let start = 1 + 4 * group
-        let end = 1024 - (start + 3)
-        let sums = correlations(x, start, 0, end)
-        for k in start .. start + 4 {
-            let mut sum = sums[k - start]
-            for j in end .. 1024 - k {
-                sum += x[j + k] * x[j]
-            }
-            ac[k] = sum - sum * 0.000064 * real(k * k)
-        }
-    }
     for k in 0u64 .. n {
+        if k % 4 == 0 {
+            let start = k + 1
+            let end = 1024 - (start + 3)
+            let sums = correlations(x, start, 0, end)
+            for lag in start .. start + 4 {
+                let mut sum = sums[lag - start]
+                for j in end .. 1024 - lag {
+                    sum += x[j + lag] * x[j]
+                }
+                ac[lag] = sum - sum * 0.000064 * real(lag * lag)
+            }
+        }
         let mut sum = 0.0f32
         for j in 0u64 .. k {
             sum += a[j] * ac[k - j]
@@ -235,17 +241,32 @@ fn extrapolate(
     lag: u64,
     n: u64,
     first_loss: bool,
+    single: bool,
 ) noalloc {
-    // Only the first len residuals contribute. Up to seven extra lanes
-    // are inside scratch and overwritten or ignored.
-    for group in 0u64 .. (len + 7) / 8 {
-        let j = group * 8
-        let mut x: Simd[f32, 8] = inline.lanes(s.x, 24 + j)
-        for k in 0u64 .. 24 {
-            let prev: Simd[f32, 8] = inline.lanes(s.x, j + 23 - k)
-            x = simd.add(x, simd.mul(prev, simd.splat(a[k])))
+    // A zero product can still affect the sign of a zero sum. Keep
+    // the original order in that case, in both analysis and synthesis.
+    if single {
+        for j in 0u64 .. len {
+            let mut x = s.x[j + 24] + a[0] * s.x[j + 23]
+            if float.eq(x, 0.0) {
+                for k in 1u64 .. 24 {
+                    x += a[k] * s.x[j + 23 - k]
+                }
+            }
+            s.fold[j] = x
         }
-        inline.set_lanes(mut s.fold, j, x)
+    } else {
+        // Only the first len residuals contribute. Up to seven extra lanes
+        // are inside scratch and overwritten or ignored.
+        for group in 0u64 .. (len + 7) / 8 {
+            let j = group * 8
+            let mut x: Simd[f32, 8] = inline.lanes(s.x, 24 + j)
+            for k in 0u64 .. 24 {
+                let prev: Simd[f32, 8] = inline.lanes(s.x, j + 23 - k)
+                x = simd.add(x, simd.mul(prev, simd.splat(a[k])))
+            }
+            inline.set_lanes(mut s.fold, j, x)
+        }
     }
     let mut first = 1.0f32
     let mut second = 1.0f32
@@ -278,29 +299,31 @@ fn extrapolate(
         let mut v = amp * s.fold[len - lag + j]
         j += 1
         v -= a[0] * s.x[i + 23]
-        v -= a[1] * s.x[i + 22]
-        v -= a[2] * s.x[i + 21]
-        v -= a[3] * s.x[i + 20]
-        v -= a[4] * s.x[i + 19]
-        v -= a[5] * s.x[i + 18]
-        v -= a[6] * s.x[i + 17]
-        v -= a[7] * s.x[i + 16]
-        v -= a[8] * s.x[i + 15]
-        v -= a[9] * s.x[i + 14]
-        v -= a[10] * s.x[i + 13]
-        v -= a[11] * s.x[i + 12]
-        v -= a[12] * s.x[i + 11]
-        v -= a[13] * s.x[i + 10]
-        v -= a[14] * s.x[i + 9]
-        v -= a[15] * s.x[i + 8]
-        v -= a[16] * s.x[i + 7]
-        v -= a[17] * s.x[i + 6]
-        v -= a[18] * s.x[i + 5]
-        v -= a[19] * s.x[i + 4]
-        v -= a[20] * s.x[i + 3]
-        v -= a[21] * s.x[i + 2]
-        v -= a[22] * s.x[i + 1]
-        v -= a[23] * s.x[i]
+        if !single || float.eq(v, 0.0) {
+            v -= a[1] * s.x[i + 22]
+            v -= a[2] * s.x[i + 21]
+            v -= a[3] * s.x[i + 20]
+            v -= a[4] * s.x[i + 19]
+            v -= a[5] * s.x[i + 18]
+            v -= a[6] * s.x[i + 17]
+            v -= a[7] * s.x[i + 16]
+            v -= a[8] * s.x[i + 15]
+            v -= a[9] * s.x[i + 14]
+            v -= a[10] * s.x[i + 13]
+            v -= a[11] * s.x[i + 12]
+            v -= a[12] * s.x[i + 11]
+            v -= a[13] * s.x[i + 10]
+            v -= a[14] * s.x[i + 9]
+            v -= a[15] * s.x[i + 8]
+            v -= a[16] * s.x[i + 7]
+            v -= a[17] * s.x[i + 6]
+            v -= a[18] * s.x[i + 5]
+            v -= a[19] * s.x[i + 4]
+            v -= a[20] * s.x[i + 3]
+            v -= a[21] * s.x[i + 2]
+            v -= a[22] * s.x[i + 1]
+            v -= a[23] * s.x[i]
+        }
         s.x[i + 24] = v
         generated += v * v
     }
@@ -348,22 +371,26 @@ fn periodic(
     }
     let len = order.min(1024u64, 2 * lag)
     let mut a: Inline[f32, 24] = [0.0; 24]
-    for k in 0u64 .. 24 {
+    let mut tail = 0u32
+    a[0] = st.lpc[24 * c]
+    for k in 1u64 .. 24 {
         a[k] = st.lpc[24 * c + k]
+        tail |= float.to_bits32(a[k])
     }
-    let mut history_bits = 0u32
+    let mut peak = 0u32
     for j in 0u64 .. len + 24 {
         let v = st.history[c * 2048 + (st.cursor + 2024 - len + j) % 2048]
         s.x[j] = v
-        history_bits |= float.to_bits32(v)
+        peak = order.max(peak, float.to_bits32(v) & 0x7fffffffu32)
     }
-    let silent = history_bits & 0x7fffffffu32 == 0
+    let silent = peak == 0
     if silent {
         for i in 0u64 .. n + 120 {
             s.x[i + 24] = 0.0
         }
     } else {
-        extrapolate(mut s, a, len, lag, n, st.loss == 0)
+        let single = tail == 0 && peak < 0x7f800000u32
+        extrapolate(mut s, a, len, lag, n, st.loss == 0, single)
     }
     let mut mem = st.memory[c]
     let mut i = 0u64
