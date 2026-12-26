@@ -218,3 +218,52 @@ peaks were delayed by 120 samples. On the first 16 diagnostic frames
 per track, comparing each input channel to stock output from sample 120
 of each frame gave 32.35–35.10 dB SNR after delay compensation. These
 measurements do not assess perceptual quality on program material.
+
+## Mono packet loss
+
+Run `hirsel build bench --release --frozen -o voice-run` and
+`./voice-run --voice-plc`. The encoder prepares 120 mono blocks of 960
+samples at 48 kHz. A 180 Hz sine at 0.35 peak plays uninterrupted for 24
+blocks, then loses every third packet for 48 blocks. Two bursts drop
+three and seven packets. Blocks 90–113 contain digital silence, with
+losses at the start of DTX and twelve blocks later. The tone resumes
+at block 114. Recovery measures the first active packet after each gap
+or DTX. Speech excludes those packets and the uninterrupted prefix.
+
+Each pass starts from reset. The first pass checks every PCM word and
+final range via a rolling checksum. The next 80 time only
+`decode_voice` inside a zero-byte bound. Both arms use standard
+`VoiceLost`, including pitch search, LPC prediction, decay, overlap
+and the transition to noise. No packet generation runs inside the clock.
+
+On 26 December 2026 the same driver ran on the scalar decoder at
+`937307fe02dbc0ff27c226b8ff7acbddae544a53` and the optimized decoder.
+Both used release kit `aed49aceb2`. Each column gives the median of
+five process means in µs/block from interleaved A/B pairs on shared
+Linux i9-13900 hosts. Run 1 used CPU 11. Run 2 used CPU 4 on a
+second host where load varied during the pairs.
+
+| Class | Calls/run | 1 before | 1 after | 2 before | 2 after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| No gaps | 1,920 | 30.37 | 30.08 | 60.22 | 62.47 |
+| Speech | 2,160 | 30.40 | 30.02 | 61.69 | 63.65 |
+| Single loss | 1,280 | 82.55 | 43.80 | 186.85 | 83.99 |
+| Burst loss | 800 | 44.73 | 24.71 | 97.79 | 41.76 |
+| Loss after silence | 160 | 75.50 | 17.68 | 149.36 | 38.40 |
+| DTX | 1,440 | 35.51 | 16.28 | 65.08 | 31.15 |
+| Recovery | 1,520 | 30.42 | 30.13 | 63.12 | 64.12 |
+| Encoded silence and refresh | 320 | 46.81 | 46.79 | 82.08 | 84.68 |
+
+Single loss ranged from 43.76 to 45.69 µs in run 1 and 55.63 to
+87.07 µs in run 2. Only the first median met 73 µs. Both exceeded
+speech. All checksums were 2302384413. On CPU 11, `perf stat` recorded
+10,062,610,681 → 6,484,980,932 median user instructions and
+400.3 → 294.7 ms task-clock per process, including encoding, warmup
+and reporting. Separate `hirsel prof exec` captures with `--mem=exact`
+found 28 allocations totaling 18,800 bytes per arm for fixtures,
+buffers and reporting, zero in decode and zero dropped memory records.
+
+The `voice_loss_playout` law checks full PCM against the scalar decoder
+for one to eight missed blocks, including late delivery and CELT FEC
+fallback. The separate `--voice` stock probes cover hybrid and CELT.
+Synthetic input and bit comparisons do not measure listening quality.

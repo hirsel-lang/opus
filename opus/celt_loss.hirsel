@@ -28,58 +28,101 @@
 // NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+// Accumulate adjacent lags independently, in sample order for each lag.
+fn correlations(
+    x: Inline[f32, 1920],
+    start: u64,
+    reference: u64,
+    count: u64,
+) -> Inline[f32, 4] noalloc {
+    let mut a = 0.0f32
+    let mut b = 0.0f32
+    let mut c = 0.0f32
+    let mut d = 0.0f32
+    for j in 0u64 .. count {
+        let at = start + j
+        let v = x[reference + j]
+        a += x[at] * v
+        b += x[at + 1] * v
+        c += x[at + 2] * v
+        d += x[at + 3] * v
+    }
+    [a, b, c, d]
+}
+
 fn prediction(x: Inline[f32, 1920], n: u64) -> Inline[f32, 24] noalloc {
     let mut ac: Inline[f32, 25] = [0.0; 25]
-    for k in 0u64 .. n + 1 {
-        let mut sum = 0.0f32
-        for j in k .. 1024 {
-            sum += x[j] * x[j - k]
-        }
-        ac[k] = sum - sum * 0.000064 * real(k * k)
+    let mut energy = 0.0f32
+    for i in 0u64 .. 1024 {
+        energy += x[i] * x[i]
     }
-    ac[0] *= 1.0001
+    ac[0] = energy * 1.0001
     let mut error = ac[0]
     let mut a: Inline[f32, 24] = [0.0; 24]
-    if float.lt(1e-10f32, error) {
-        for k in 0u64 .. n {
-            let mut sum = 0.0f32
-            for j in 0u64 .. k {
-                sum += a[j] * ac[k - j]
+    if !float.lt(1e-10f32, error) {
+        return a
+    }
+    for group in 0u64 .. n / 4 {
+        let start = 1 + 4 * group
+        let end = 1024 - (start + 3)
+        let sums = correlations(x, start, 0, end)
+        for k in start .. start + 4 {
+            let mut sum = sums[k - start]
+            for j in end .. 1024 - k {
+                sum += x[j + k] * x[j]
             }
-            let r = -(sum + ac[k + 1]) / error
-            a[k] = r
-            for j in 0u64 .. (k + 1) / 2 {
-                let v = a[j]
-                let other = a[k - 1 - j]
-                a[j] = v + r * other
-                a[k - 1 - j] = other + r * v
-            }
-            error -= r * r * error
-            if !float.lt(0.001 * ac[0], error) {
-                break
-            }
+            ac[k] = sum - sum * 0.000064 * real(k * k)
+        }
+    }
+    for k in 0u64 .. n {
+        let mut sum = 0.0f32
+        for j in 0u64 .. k {
+            sum += a[j] * ac[k - j]
+        }
+        let r = -(sum + ac[k + 1]) / error
+        a[k] = r
+        for j in 0u64 .. (k + 1) / 2 {
+            let v = a[j]
+            let other = a[k - 1 - j]
+            a[j] = v + r * other
+            a[k - 1 - j] = other + r * v
+        }
+        error -= r * r * error
+        if !float.lt(0.001 * ac[0], error) {
+            break
         }
     }
     a
 }
 
-fn past_sample(st: CeltState, c: u64, age: u64) -> f32 noalloc {
-    st.history[2048 * c + (st.cursor + 2048 - age) % 2048]
-}
-
 // Whiten a half-rate downmix. Search at quarter rate, then refine only
 // the two strongest candidates on the half-rate grid.
 fn pitch_lag(st: CeltState, mut s: Spectrum, channels: u64) -> u64 noalloc {
-    for i in 0u64 .. 1024 {
-        let age = 2048 - 2 * i
-        let mut v = 0.0f32
-        for c in 0u64 .. channels {
-            if i > 0 {
-                v += 0.25 * past_sample(st, c, age + 1)
+    for c in 0u64 .. channels {
+        let base = c * 2048
+        let mut left = 0.0f32
+        for i in 0u64 .. 1024 {
+            let p = st.cursor + 2 * i
+            let mid = st.history[base + p % 2048]
+            let right = st.history[base + (p + 1) % 2048]
+            let v = if c == 0 {
+                left
+            } else {
+                s.x[i] + left
             }
-            v += 0.25 * past_sample(st, c, age - 1) + 0.5 * past_sample(st, c, age)
+            s.x[i] = v + (0.25 * right + 0.5 * mid)
+            left = 0.25 * right
         }
-        s.x[i] = v
+    }
+    let mut quiet = true
+    for i in 0u64 .. 1024 {
+        if !float.eq(s.x[i], 0.0) {
+            quiet = false
+            break
+        }
+    }
+    if quiet {
+        return 720
     }
     let mut a = prediction(s.x, 4)
     let mut scale = 0.9f32
@@ -90,33 +133,70 @@ fn pitch_lag(st: CeltState, mut s: Spectrum, channels: u64) -> u64 noalloc {
         prev = v
         scale *= 0.9
     }
-    for j in 0u64 .. 1024 {
+    for j in 0u64 .. 5 {
         let mut v = s.x[j]
-        for k in 0u64 .. order.min(j, 5u64) {
+        for k in 0u64 .. j {
             v += a[k] * s.x[j - 1 - k]
         }
         s.fold[j] = v
     }
+    for j in 5u64 .. 1024 {
+        let mut v = s.x[j]
+        v += a[0] * s.x[j - 1]
+        v += a[1] * s.x[j - 2]
+        v += a[2] * s.x[j - 3]
+        v += a[3] * s.x[j - 4]
+        v += a[4] * s.x[j - 5]
+        s.fold[j] = v
+    }
+    for i in 0u64 .. 512 {
+        s.x[i] = s.fold[2 * i]
+    }
     let mut coarse: Inline[u64, 2] = [0, 1]
     for pass in 0u64 .. 2 {
-        let step = 2 - pass
         let mut best: Inline[u64, 2] = [0, 1]
         let mut scores: Inline[f32, 2] = [-1.0, -1.0]
-        for i in 0u64 .. 310 / step {
-            s.x[i] = 0.0
-            if pass == 1
-                && int.abs(signed(i) - 2 * signed(coarse[0])) > 2
-                && int.abs(signed(i) - 2 * signed(coarse[1])) > 2 {
-                continue
-            }
+        let mut floor = 1.0f32
+        let mut dots: Inline[f32, 4] = [0.0; 4]
+        for i in 0u64 .. 155 * (pass + 1) {
             let mut dot = 0.0f32
             let mut energy = 1.0f32
-            for j in 0u64 .. 664 / step {
-                let v = s.fold[step * (i + j)]
-                energy += v * v
-                dot += v * s.fold[360 + step * j]
+            if pass == 0 {
+                if i % 4 == 0 {
+                    dots = correlations(s.x, i, 180, 332)
+                }
+                dot = dots[i % 4]
+                // All 16 windows contain this interval. Its energy bounds
+                // the score from above without reordering any winning sum.
+                if i % 16 == 0 {
+                    floor = 1.0
+                    for j in i + 15 .. i + 332 {
+                        floor += s.x[j] * s.x[j]
+                    }
+                }
+                if !float.lt(0.0, dot) {
+                    continue
+                }
+                let norm = dot * 1e-12
+                if !float.lt(scores[1], norm * norm / floor) {
+                    continue
+                }
+                for j in i .. i + 332 {
+                    energy += s.x[j] * s.x[j]
+                }
+            } else {
+                s.x[i] = 0.0
+                if int.abs(signed(i) - 2 * signed(coarse[0])) > 2
+                    && int.abs(signed(i) - 2 * signed(coarse[1])) > 2 {
+                    continue
+                }
+                for j in 0u64 .. 664 {
+                    let v = s.fold[i + j]
+                    energy += v * v
+                    dot += v * s.fold[360 + j]
+                }
+                s.x[i] = std.float.max_f32(-1.0, dot)
             }
-            s.x[i] = std.float.max_f32(-1.0, dot)
             if float.lt(0.0, dot) {
                 let norm = dot * 1e-12
                 let score = norm * norm / energy
@@ -148,6 +228,98 @@ fn pitch_lag(st: CeltState, mut s: Spectrum, channels: u64) -> u64 noalloc {
     lag
 }
 
+fn extrapolate(
+    mut s: Spectrum,
+    a: Inline[f32, 24],
+    len: u64,
+    lag: u64,
+    n: u64,
+    first_loss: bool,
+) noalloc {
+    // Only the first len residuals contribute. Up to seven extra lanes
+    // are inside scratch and overwritten or ignored.
+    for group in 0u64 .. (len + 7) / 8 {
+        let j = group * 8
+        let mut x: Simd[f32, 8] = inline.lanes(s.x, 24 + j)
+        for k in 0u64 .. 24 {
+            let prev: Simd[f32, 8] = inline.lanes(s.x, j + 23 - k)
+            x = simd.add(x, simd.mul(prev, simd.splat(a[k])))
+        }
+        inline.set_lanes(mut s.fold, j, x)
+    }
+    let mut first = 1.0f32
+    let mut second = 1.0f32
+    for j in 0u64 .. len / 2 {
+        first += s.fold[j] * s.fold[j]
+        second += s.fold[len / 2 + j] * s.fold[len / 2 + j]
+    }
+    for j in 0u64 .. lag {
+        s.fold[len + j] = s.x[24 + len - lag + j]
+    }
+    for j in 0u64 .. 24 {
+        s.x[j] = s.x[len + j]
+    }
+    let decay = float.sqrt(std.float.min_f32(first, second) / first)
+    let mut amp = if first_loss {
+        decay
+    } else {
+        0.8 * decay
+    }
+    let mut original = 0.0f32
+    let mut generated = 0.0f32
+    let mut j = 0u64
+    for i in 0u64 .. n + 120 {
+        if j == lag {
+            j = 0
+            amp *= decay
+        }
+        let source = s.fold[len + j]
+        original += source * source
+        let mut v = amp * s.fold[len - lag + j]
+        j += 1
+        v -= a[0] * s.x[i + 23]
+        v -= a[1] * s.x[i + 22]
+        v -= a[2] * s.x[i + 21]
+        v -= a[3] * s.x[i + 20]
+        v -= a[4] * s.x[i + 19]
+        v -= a[5] * s.x[i + 18]
+        v -= a[6] * s.x[i + 17]
+        v -= a[7] * s.x[i + 16]
+        v -= a[8] * s.x[i + 15]
+        v -= a[9] * s.x[i + 14]
+        v -= a[10] * s.x[i + 13]
+        v -= a[11] * s.x[i + 12]
+        v -= a[12] * s.x[i + 11]
+        v -= a[13] * s.x[i + 10]
+        v -= a[14] * s.x[i + 9]
+        v -= a[15] * s.x[i + 8]
+        v -= a[16] * s.x[i + 7]
+        v -= a[17] * s.x[i + 6]
+        v -= a[18] * s.x[i + 5]
+        v -= a[19] * s.x[i + 4]
+        v -= a[20] * s.x[i + 3]
+        v -= a[21] * s.x[i + 2]
+        v -= a[22] * s.x[i + 1]
+        v -= a[23] * s.x[i]
+        s.x[i + 24] = v
+        generated += v * v
+    }
+    if !float.lt(0.2 * generated, original) {
+        for i in 0u64 .. n + 120 {
+            s.x[i + 24] = 0.0
+        }
+    } else if float.lt(original, generated) {
+        let gain = float.sqrt((original + 1.0) / (generated + 1.0))
+        for i in 0u64 .. n + 120 {
+            s.x[i + 24] *= if i < 120 {
+                1.0 - WINDOW[i] * (1.0 - gain)
+            } else {
+                gain
+            }
+        }
+    }
+}
+
 fn periodic(
     mut st: CeltState,
     mut s: Spectrum,
@@ -160,7 +332,7 @@ fn periodic(
     let lag = st.lag
     if st.loss == 0 {
         for i in 0u64 .. 1024 {
-            let v = past_sample(st, c, 1024 - i)
+            let v = st.history[c * 2048 + (st.cursor + 1024 + i) % 2048]
             s.x[i] = if i < 120 {
                 v * WINDOW[i]
             } else if i >= 904 {
@@ -175,75 +347,50 @@ fn periodic(
         }
     }
     let len = order.min(1024u64, 2 * lag)
-    let mut first = 1.0f32
-    let mut second = 1.0f32
-    for j in 0u64 .. len {
-        let mut x = past_sample(st, c, len - j)
-        for k in 0u64 .. 24 {
-            x += st.lpc[24 * c + k] * past_sample(st, c, len - j + k + 1)
-        }
-        s.fold[j] = x
-        if j < len / 2 {
-            first += x * x
-        } else {
-            second += x * x
-        }
+    let mut a: Inline[f32, 24] = [0.0; 24]
+    for k in 0u64 .. 24 {
+        a[k] = st.lpc[24 * c + k]
     }
-    let decay = float.sqrt(std.float.min_f32(first, second) / first)
-    let mut amp = if st.loss == 0 {
-        decay
+    let mut history_bits = 0u32
+    for j in 0u64 .. len + 24 {
+        let v = st.history[c * 2048 + (st.cursor + 2024 - len + j) % 2048]
+        s.x[j] = v
+        history_bits |= float.to_bits32(v)
+    }
+    let silent = history_bits & 0x7fffffffu32 == 0
+    if silent {
+        for i in 0u64 .. n + 120 {
+            s.x[i + 24] = 0.0
+        }
     } else {
-        0.8 * decay
+        extrapolate(mut s, a, len, lag, n, st.loss == 0)
     }
-    let mut original = 0.0f32
-    let mut generated = 0.0f32
-    for i in 0u64 .. n + 120 {
-        let j = i % lag
-        if j == 0 && i != 0 {
-            amp *= decay
-        }
-        let source = past_sample(st, c, lag - j)
-        original += source * source
-        let mut v = amp * s.fold[len - lag + j]
-        for k in 0u64 .. 24 {
-            let prev = if i > k {
-                s.x[i - k - 1]
-            } else {
-                past_sample(st, c, k + 1 - i)
-            }
-            v -= st.lpc[24 * c + k] * prev
-        }
-        s.x[i] = v
-        generated += v * v
-    }
-    if !float.lt(0.2 * generated, original) {
-        for i in 0u64 .. n + 120 {
-            s.x[i] = 0.0
-        }
-    } else if float.lt(original, generated) {
-        let gain = float.sqrt((original + 1.0) / (generated + 1.0))
-        for i in 0u64 .. n + 120 {
-            s.x[i] *= if i < 120 {
-                1.0 - WINDOW[i] * (1.0 - gain)
-            } else {
-                gain
-            }
-        }
-    }
-    for i in 0u64 .. n {
-        let v = s.x[i]
+    let mut mem = st.memory[c]
+    let mut i = 0u64
+    while i < n {
+        let v = s.x[i + 24]
         st.history[c * 2048 + (st.cursor + i) % 2048] = v
-        let value = v + st.memory[c]
-        st.memory[c] = value * 0.850006103515625
-        output[at + i * stride + c] = value / 32768.0
+        let value = v + mem
+        mem = value * 0.850006103515625
+        let sample = value / 32768.0
+        output[at + i * stride + c] = sample
+        i += 1
+        if silent && float.eq(mem, value) {
+            for j in i .. n {
+                st.history[c * 2048 + (st.cursor + j) % 2048] = 0.0
+                output[at + j * stride + c] = sample
+            }
+            break
+        }
     }
+    st.memory[c] = mem
     // Remove the postfilter before folding the extrapolated tail into
     // the next inverse transform. Preserve the actual history for a burst.
     for i in 0u64 .. 120 {
         let p = (st.cursor + n + i) % 2048
         s.fold[i] = st.history[c * 2048 + p]
-        st.history[c * 2048 + p] = s.x[n + i]
-        s.x[i] = s.x[n + i] - comb(st, c, p, st.current)
+        st.history[c * 2048 + p] = s.x[n + i + 24]
+        s.x[i] = s.x[n + i + 24] - comb(st, c, p, st.current)
     }
     for i in 0u64 .. 120 {
         st.history[c * 2048 + (st.cursor + n + i) % 2048] = s.fold[i]

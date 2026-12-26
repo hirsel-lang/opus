@@ -237,6 +237,105 @@ fn recordings(mut enc: opus.EncodeScratch, mut mic: Bytes, mut packet: Bytes) ->
     frames
 }
 
+fn speech180(block: u64, mut pcm: Bytes) noalloc {
+    for i in 0u64 .. 960 {
+        let t: f32 = float.from_int(block * 960 + i)
+        let sample = 0.35f32 * std.float.sin_f32(t * 0.0235619449f32)
+        list.set_word_le(mut pcm, 4 * i, float.to_bits32(sample))
+    }
+}
+
+fn plc_matrix(clock: Clock, out: Stdout) -> Result[(), String] waits {
+    let mut enc = opus.encoder()
+    let mut ew = opus.encode_scratch()
+    let mut mic = buffer(3840)
+    let mut packet = buffer(80)
+    let mut frames: Bytes = list.with_capacity(120 * 80)
+    let mut lengths: Inline[u64, 120] = [0; 120]
+    for i in 0u64 .. 120 {
+        if i >= 90 && i < 114 {
+            for j in 0u64 .. 3840 {
+                mic[j] = 0
+            }
+        } else {
+            speech180(i, mut mic)
+        }
+        lengths[i] = result.unwrap(opus.encode_voice(mut enc, mut ew, mic, mut packet))
+        list.extend(mut frames, packet)
+    }
+    assert(lengths[93] == 1 && lengths[105] == 1)
+    let mut d = opus.decoder(Mono)
+    let mut work = opus.scratch()
+    let mut pcm = buffer(3840)
+    let mut times: Inline[u64, 8] = [0; 8]
+    let mut counts: Inline[u64, 8] = [0; 8]
+    let mut checksum = 0u64
+    for pass in 0u64 .. 81 {
+        opus.reset(mut d)
+        for i in 0u64 .. 120 {
+            let kind = if i < 24 {
+                0u64
+            } else if i < 72 {
+                match i % 3 {
+                    2 => 2u64,
+                    0 if i > 24 => 6u64,
+                    _ => 1u64,
+                }
+            } else if (i >= 76 && i < 79) || (i >= 82 && i < 89) {
+                3u64
+            } else if i == 93 || i == 105 {
+                4u64
+            } else if lengths[i] == 1 {
+                5u64
+            } else if i >= 90 && i < 114 {
+                7u64
+            } else if i == 72 || i == 79 || i == 89 || i == 114 {
+                6u64
+            } else {
+                1u64
+            }
+            let frame = list.slice(frames, i * 80, i * 80 + lengths[i])
+            let input: opus.VoiceInput = if kind >= 2 && kind <= 4 {
+                VoiceLost
+            } else {
+                VoicePacket(view frame)
+            }
+            let start = host.mono_ns(clock)
+            let decoded = bound bytes 0 {
+                opus.decode_voice(mut d, mut work, input, mut pcm)
+            }
+            let elapsed = host.mono_ns(clock) - start
+            assert(result.unwrap(decoded) == Ok(960))
+            if pass > 0 {
+                times[kind] += elapsed
+                counts[kind] += 1
+            } else {
+                for j in 0u64 .. 960 {
+                    let bits: u32 = list.word_le(pcm, j * 4)
+                    checksum = (checksum * 65599 + int.widen(bits)) & 4294967295
+                }
+                checksum = (checksum * 65599 + opus.final_range(d)) & 4294967295
+            }
+        }
+    }
+    assert(checksum != 0 && counts[2] == 1280 && counts[3] == 800)
+    let _ = stdout.write(out, "blocks=9600 hz=180 checksum=\(checksum) funded_bytes=0\n")
+    for i in 0u64 .. 8 {
+        let name = match i {
+            0 => "no_gap",
+            1 => "speech",
+            2 => "single",
+            3 => "burst",
+            4 => "after_silence",
+            5 => "dtx",
+            6 => "recovery",
+            _ => "silence",
+        }
+        let _ = stdout.write(out, "\(name) count=\(counts[i]) mean_ns=\(times[i] / counts[i])\n")
+    }
+    Ok(())
+}
+
 fn voice(clock: Clock, out: Stdout, data: Bytes) -> Result[(), String] waits {
     let mut work = opus.scratch()
     let mut enc = opus.encode_scratch()

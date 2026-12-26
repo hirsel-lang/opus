@@ -765,3 +765,112 @@ fn law_encode_reset_and_refusal() {
         assert(packet[i] == silence[i])
     }
 }
+
+fn playout_digest(gap: u64) -> u64 {
+    let mut enc = opus.encoder()
+    let mut ew = opus.encode_scratch()
+    let mut dec = opus.decoder(Mono)
+    let mut w = opus.scratch()
+    let mut mic: Bytes = list.with_capacity(3840)
+    let mut pcm: Bytes = list.with_capacity(3841)
+    let mut packet: Bytes = list.with_capacity(80)
+    let mut tiny: Bytes = list.with_capacity(3839)
+    list.fill(mut mic, 3840, 0)
+    list.fill(mut pcm, 3841, 123)
+    list.fill(mut packet, 80, 0)
+    list.fill(mut tiny, 3839, 123)
+    let short = b"\xf0"
+    let stereo = b"\xfc"
+    let mut seed = 113u64
+    let mut digest = 0u64
+    let measured = bound bytes 0 {
+        assert(opus.decode_voice(mut dec, mut w, VoiceLost, mut pcm) == Ok(960))
+        for i in 0u64 .. 3840 {
+            assert(pcm[i] == 0)
+        }
+        for block in 0u64 .. 20 {
+            for i in 0u64 .. 960 {
+                let _ = advance(mut seed)
+                let t: f32 = float.from_int(960 * block + i)
+                let sample = if block >= 11 && block < 18 {
+                    0.0f32
+                } else if gap % 2 == 0 {
+                    let noise: f32 = float.from_int(seed >> 16)
+                    noise / 131072.0 - 0.25
+                } else {
+                    0.35f32 * std.float.sin_f32(t * 0.0235619449f32)
+                }
+                list.set_word_le(mut mic, 4 * i, float.to_bits32(sample))
+            }
+            let n = result.unwrap(opus.encode_voice(mut enc, mut ew, mic, mut packet))
+            let frame = list.slice(packet, 0, n)
+            let losses = if block == 5 {
+                gap
+            } else if block == 16 {
+                1u64
+            } else {
+                0u64
+            }
+            for step in 0u64 .. losses + 1 {
+                let prior = opus.final_range(dec)
+                let before: u32 = list.word_le(pcm, 1920)
+                assert(
+                    opus.decode_voice(mut dec, mut w, VoiceLost, mut tiny) == Error(BufferTooSmall),
+                )
+                assert(
+                    opus.decode_voice(mut dec, mut w, VoicePacket(view short), mut pcm)
+                        == Error(BadDuration),
+                )
+                assert(
+                    opus.decode_voice(mut dec, mut w, VoiceFec(view stereo), mut pcm)
+                        == Error(BadChannels),
+                )
+                let after: u32 = list.word_le(pcm, 1920)
+                assert(before == after && prior == opus.final_range(dec) && tiny[0] == 123)
+                let input: opus.VoiceInput = if step == losses {
+                    VoicePacket(view frame)
+                } else if gap % 2 == 0 && step + 1 == losses {
+                    VoiceFec(view frame)
+                } else {
+                    VoiceLost
+                }
+                assert(opus.decode_voice(mut dec, mut w, input, mut pcm) == Ok(960))
+                assert(pcm[3840] == 123)
+                if step == losses {
+                    assert(opus.final_range(dec) == opus.encoder_range(enc))
+                } else {
+                    assert(opus.final_range(dec) == 0)
+                }
+                for i in 0u64 .. 960 {
+                    let bits: u32 = list.word_le(pcm, 4 * i)
+                    assert(bits & 0x7f800000 != 0x7f800000)
+                    digest = (digest * 65599 + int.widen(bits)) & 4294967295
+                }
+            }
+        }
+    }
+    let _ = result.unwrap(measured)
+    digest
+}
+
+// Full PCM from the scalar CELT decoder at 937307fe, including the
+// late packet after each gap and the return from DTX.
+@test
+fn voice_loss_playout() {
+    let expected: Inline[
+        u64,
+        8,
+    ] = [
+        2140069650,
+        2960686929,
+        314518938,
+        870155871,
+        2840902713,
+        1564023642,
+        3460724471,
+        2656721565,
+    ]
+    for gap in 1u64 .. 9 {
+        assert(playout_digest(gap) == expected[gap - 1])
+    }
+}
