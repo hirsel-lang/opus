@@ -34,10 +34,13 @@ pub const ENCODE_BYTES: u64 = 80
 
 pub const ENCODE_LOOKAHEAD: u64 = 120
 
+pub const VOICE_PCM_BYTES: u64 = ENCODE_SAMPLES * 4
+
 /// 48 kHz mono CELT, one 20 ms frame per 80-byte CBR packet.
 pub opaque type Encoder {
     previous: f32,
     overlap: Inline[f32, 120],
+    silent_frames: u64,
     range: u64
 }
 
@@ -54,7 +57,7 @@ pub opaque type EncodeScratch {
 pub type EncodeError: key = FrameSize | PacketCapacity | InvalidSample | BudgetExceeded
 
 pub fn encoder() -> Encoder noalloc {
-    Encoder(previous: 0.0, overlap: [0.0; 120], range: 0)
+    Encoder(previous: 0.0, overlap: [0.0; 120], silent_frames: 0, range: 0)
 }
 
 pub fn reset_encoder(mut state: Encoder) noalloc {
@@ -271,6 +274,51 @@ pub fn encode(
     if list.len(pcm) != ENCODE_SAMPLES {
         return Error(FrameSize)
     }
+    encode_frame(
+        mut state,
+        mut work,
+        scoped fn(i: u64) -> f32 noalloc {
+            pcm[i]
+        },
+        false,
+        mut packet,
+    )
+}
+
+/// One 20 ms mono frame of little-endian f32. Send only the returned
+/// prefix, 80 bytes for audio or one byte during sustained digital silence.
+pub fn encode_voice(
+    mut state: Encoder,
+    mut work: EncodeScratch,
+    pcm: Bytes,
+    mut packet: Bytes,
+) -> Result[u64, EncodeError] noalloc {
+    if list.len(pcm) != VOICE_PCM_BYTES {
+        return Error(FrameSize)
+    }
+    encode_frame(
+        mut state,
+        mut work,
+        scoped fn(i: u64) -> f32 noalloc {
+            let bits: u32 = list.word_le(pcm, i * 4)
+            float.from_bits32(bits)
+        },
+        true,
+        mut packet,
+    )
+}
+
+const DTX_LEAD: u64 = 3
+
+const DTX_REFRESH: u64 = 20
+
+fn encode_frame(
+    mut state: Encoder,
+    mut work: EncodeScratch,
+    sample: scoped fn(u64) -> f32 noalloc,
+    dtx: bool,
+    mut packet: Bytes,
+) -> Result[u64, EncodeError] noalloc {
     if list.len(packet) < ENCODE_BYTES {
         return Error(PacketCapacity)
     }
@@ -278,26 +326,46 @@ pub fn encode(
         work.samples[i] = state.overlap[i]
     }
     let mut previous = state.previous
+    let mut silent = dtx
     for i in 0u64 .. 960 {
-        let v = pcm[i]
+        let v = sample(i)
         // Removing the sign bit orders absolute values, including infinities and NaNs.
-        if (float.to_bits32(v) & 2147483647) > float.to_bits32(1.0f32) {
+        let amplitude = float.to_bits32(v) & 2147483647
+        if amplitude > float.to_bits32(1.0f32) {
             return Error(InvalidSample)
         }
+        silent = silent && amplitude == 0
         let x = v * 32768.0
         work.samples[120 + i] = x - 0.850006103515625 * previous
         previous = x
     }
-    analyze(mut work.t, work.samples)
-    let mut f = frame_info(3, 0, 21, Mono, 79)
+    if silent && state.silent_frames >= DTX_LEAD && state.silent_frames < DTX_LEAD + DTX_REFRESH {
+        packet[0] = 248
+        state.silent_frames += 1
+        state.range = 0
+        return Ok(1)
+    }
     work.writer = entropy.writer()
-    encode_header(mut work, mut f)
-    encode_shapes(mut work, f)
-    finish_energy(mut work, f)
+    if silent && (state.silent_frames > 0 || state.range == 0) {
+        entropy.put_bit(mut work.writer, true, 15)
+    } else {
+        analyze(mut work.t, work.samples)
+        let mut f = frame_info(3, 0, 21, Mono, 79)
+        encode_header(mut work, mut f)
+        encode_shapes(mut work, f)
+        finish_energy(mut work, f)
+    }
     if !entropy.finish(mut work.writer, mut packet) {
         return Error(BudgetExceeded)
     }
     let _ = list.set(mut packet, 0, 248)
+    state.silent_frames = if !silent {
+        0
+    } else if state.silent_frames >= DTX_LEAD {
+        DTX_LEAD
+    } else {
+        state.silent_frames + 1
+    }
     state.previous = previous
     for i in 0u64 .. 120 {
         state.overlap[i] = work.samples[960 + i]

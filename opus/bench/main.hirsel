@@ -2,8 +2,11 @@ pub fn main(argv: Args, clock: Clock, out: Stdout) -> Result[(), String] waits {
     let data = packets.fixture()
     assert(list.len(data) == 640)
     if args.len(argv) > 0 {
+        if args.len(argv) == 1 && args.get(argv, 0) == Some("--voice") {
+            return voice(clock, out, data)
+        }
         if args.len(argv) != 1 || args.get(argv, 0) != Some("--deadline") {
-            return Error("expected --deadline")
+            return Error("expected --deadline or --voice")
         }
         return deadline(clock, out, data)
     }

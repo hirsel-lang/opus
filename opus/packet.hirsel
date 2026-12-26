@@ -33,7 +33,13 @@ pub type Mode: key = Silk | Hybrid | Celt
 
 pub type Channels: key = Mono | Stereo
 
-pub type Error: key = InvalidPacket | BadDuration | BufferTooSmall | Unsupported(Mode) | NoHistory
+pub type Error: key =
+    InvalidPacket
+    | BadDuration
+    | BadChannels
+    | BufferTooSmall
+    | Unsupported(Mode)
+    | NoHistory
 
 /// Frame offsets are relative to the start of the supplied packet.
 /// Only lengths[0..count] are valid, and only after a successful parse.

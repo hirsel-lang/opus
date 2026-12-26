@@ -1,0 +1,308 @@
+fn buffer(n: u64) -> Bytes {
+    let mut b: Bytes = list.with_capacity(n)
+    list.fill(mut b, n, 0)
+    b
+}
+
+fn read_sample(pcm: Bytes, i: u64) -> f32 noalloc {
+    let bits: u32 = list.word_le(pcm, 4 * i)
+    float.from_bits32(bits)
+}
+
+fn check_playout(hybrid: Bytes, mut work: opus.Scratch) -> Result[(), String] {
+    let celt = packets.low_delay()
+    let ranges: Inline[
+        u64,
+        15,
+    ] = [
+        186981376,
+        17766673,
+        21912832,
+        0,
+        0,
+        51156224,
+        0,
+        952820480,
+        20892672,
+        0,
+        15648530,
+        209674496,
+        0,
+        0,
+        9312216,
+    ]
+    let probes: Inline[
+        Inline[i32, 8],
+        15,
+    ] = [
+        [137, -264, 3556, 6589, 7991, 7252, 1117, -8100],
+        [-11579, -9978, -4049, 828, 4095, 6975, 9416, 7159],
+        [1769, -7435, -11099, -7420, -1882, 2124, 5303, 8984],
+        [6905, 2306, -751, -3182, -3663, -1918, -257, 45],
+        [197, -13, -439, -617, -424, -617, -468, -322],
+        [-620, -991, 184, 704, 2028, 2402, -1674, -2807],
+        [-395, -1037, -1012, -523, 754, 1408, 940, -1843],
+        [-2277, -1090, -1561, -620, -271, 4280, 3940, 2199],
+        [-3635, -4685, -2557, -2513, -3572, -1047, 6482, 7570],
+        [1239, -686, -6011, -2512, -82, -1804, 1852, 4679],
+        [4497, -3661, -11786, -10644, -4554, 4274, 7349, 6926],
+        [8977, 9244, 2721, -6767, -11679, -8460, -587, 4853],
+        [8046, 11741, 10087, 4090, -2962, -7367, -6984, -2149],
+        [885, 6412, 9020, 7503, 2782, -2560, -5729, -5195],
+        [-2567, 220, 1656, 1939, 1511, 750, 119, -249],
+    ]
+    let indices: Inline[u64, 15] = [0, 2, 2, 0, 0, 5, 0, 6, 7, 0, 0, 1, 0, 2, 2]
+    let mut dec = opus.decoder(Mono)
+    let mut pcm = buffer(3841)
+    let short = b"\xf0"
+    let stereo = b"\xfc"
+    let big = buffer(161)
+    let dtx = b"\x78"
+    pcm[3840] = 123
+    for pass in 0u64 .. 2 {
+        for step in 0u64 .. 15 {
+            if step == 0 || step == 10 {
+                opus.reset(mut dec)
+                assert(opus.final_range(dec) == 0)
+                assert(opus.decode_voice(mut dec, mut work, VoiceLost, mut pcm) == Ok(960))
+                for i in 0u64 .. 3840 {
+                    assert(pcm[i] == 0)
+                }
+            }
+            if pass == 1 {
+                let prior = opus.final_range(dec)
+                let before = pcm[777]
+                assert(
+                    opus.decode_voice(mut dec, mut work, VoicePacket(view short), mut pcm)
+                        == Error(BadDuration),
+                )
+                assert(
+                    opus.decode_voice(mut dec, mut work, VoiceFec(view stereo), mut pcm)
+                        == Error(BadChannels),
+                )
+                assert(
+                    opus.decode_voice(mut dec, mut work, VoicePacket(view big), mut pcm)
+                        == Error(InvalidPacket),
+                )
+                assert(prior == opus.final_range(dec) && before == pcm[777])
+            }
+            let at = indices[step] * 80
+            let packet = if step < 10 {
+                list.slice(hybrid, at, at + 80)
+            } else {
+                list.slice(celt, at, at + 80)
+            }
+            let v = bound bytes 0 {
+                let input: opus.VoiceInput = match step {
+                    1 | 13 => VoiceFec(view packet),
+                    3 | 4 | 6 | 12 => VoiceLost,
+                    9 => VoicePacket(view dtx),
+                    _ => VoicePacket(view packet),
+                }
+                opus.decode_voice(mut dec, mut work, input, mut pcm)
+            }
+            assert(result.unwrap(v) == Ok(960))
+            assert(opus.final_range(dec) == ranges[step] && pcm[3840] == 123)
+            let mut error = 0.0f32
+            let mut signal = 0.0f32
+            for i in 0u64 .. 8 {
+                let got = read_sample(pcm, 125 + 119 * i) * 32768.0
+                let want: f32 = float.from_int(probes[step][i])
+                error += (got - want) * (got - want)
+                signal += want * want
+                if step < 12 && !float.lt(float.abs(got - want), 4.0) {
+                    return Error("stock PCM at step \(step) probe \(i) expected \(want) got \(got)")
+                }
+            }
+            if step >= 12 && !float.lt(error, signal * 0.000009) {
+                return Error(
+                    "stock CELT loss at step \(step) squared error \(error) signal \(signal)",
+                )
+            }
+        }
+    }
+    Ok(())
+}
+
+fn speech(slot: u64, block: u64, mut pcm: Bytes) noalloc {
+    let pitch = 0.015f32 + 0.002f32 * float.from_int(slot)
+    for i in 0u64 .. 960 {
+        let t: f32 = float.from_int(960 * block + i)
+        let phase = pitch * t + std.float.sin_f32(0.0001 * t)
+        let level = 0.18f32 + 0.12 * std.float.sin_f32(0.0004 * t)
+        let sample = level * (std.float.sin_f32(phase) + 0.5 * std.float.sin_f32(phase * 5.0))
+        list.set_word_le(mut pcm, 4 * i, float.to_bits32(sample))
+    }
+}
+
+fn check_capture(mut enc: opus.EncodeScratch, mut work: opus.Scratch) {
+    let mut routes: Inline[opus.Encoder, 2] = [opus.encoder(); 2]
+    let mut baseline = opus.encoder()
+    let mut reference = opus.encode_scratch()
+    let mut dec = opus.decoder(Mono)
+    let mut input = buffer(3840)
+    let mut pcm = buffer(3840)
+    let mut packet = buffer(160)
+    let mut expect = buffer(80)
+    let mut samples: List[f32] = list.with_capacity(960)
+    list.fill(mut samples, 960, 0.0)
+    let mut tiny = buffer(79)
+    assert(opus.encode_voice(mut routes[1], mut enc, input, mut tiny) == Error(PacketCapacity))
+    assert(opus.encode_voice(mut routes[1], mut enc, tiny, mut packet) == Error(FrameSize))
+    assert(opus.decode_voice(mut dec, mut work, VoiceLost, mut tiny) == Error(BufferTooSmall))
+    let mut signal = 0.0f32
+    let mut error = 0.0f32
+    packet[80] = 123
+    let measured = bound bytes 0 {
+        for block in 0u64 .. 64 {
+            speech(2, block, mut input)
+            assert(opus.encode_voice(mut routes[0], mut enc, input, mut packet) == Ok(80))
+            if block == 56 {
+                opus.reset_encoder(mut routes[1])
+                opus.reset_encoder(mut baseline)
+                opus.reset(mut dec)
+            }
+            if block >= 6 && block < 54 {
+                for j in 0u64 .. 3840 {
+                    input[j] = 0
+                }
+            } else {
+                speech(1, block, mut input)
+                if block == 5 {
+                    for i in 0u64 .. 960 {
+                        let soft = read_sample(input, i) / 64.0
+                        list.set_word_le(mut input, 4 * i, float.to_bits32(soft))
+                    }
+                }
+            }
+            let prior = opus.encoder_range(routes[1])
+            let last: u32 = list.word_le(input, 3836)
+            list.set_word_le(mut input, 3836, 0x7fc00000u32)
+            assert(
+                opus.encode_voice(mut routes[1], mut enc, input, mut packet)
+                    == Error(InvalidSample),
+            )
+            assert(opus.encoder_range(routes[1]) == prior)
+            list.set_word_le(mut input, 3836, last)
+            let n = result.unwrap(opus.encode_voice(mut routes[1], mut enc, input, mut packet))
+            assert(packet[80] == 123)
+            if block < 7 || block >= 54 {
+                for i in 0u64 .. 960 {
+                    samples[i] = read_sample(input, i)
+                }
+                assert(opus.encode(mut baseline, mut reference, samples, mut expect) == Ok(80))
+                assert(n == 80)
+                for i in 0u64 .. 80 {
+                    assert(packet[i] == expect[i])
+                }
+            } else if block == 7 || block == 8 || block == 29 || block == 50 {
+                assert(n == 80)
+            } else {
+                assert(n == 1 && packet[0] == 248)
+            }
+            let data = list.slice(packet, 0, n)
+            assert(opus.decode_voice(mut dec, mut work, VoicePacket(view data), mut pcm) == Ok(960))
+            assert(opus.final_range(dec) == opus.encoder_range(routes[1]))
+            let mut power = 0.0f32
+            for i in 0u64 .. 960 {
+                let x = read_sample(pcm, i)
+                power += x * x
+                if i >= opus.ENCODE_LOOKAHEAD {
+                    let original = read_sample(input, i - opus.ENCODE_LOOKAHEAD)
+                    signal += original * original
+                    error += (original - x) * (original - x)
+                }
+            }
+            if block < 7 || block >= 54 {
+                assert(float.gt(power, 0.00001))
+            } else if block >= 8 {
+                assert(float.lt(power, 0.001))
+            }
+        }
+    }
+    let _ = result.unwrap(measured)
+    assert(float.gt(signal, 10.0 * error))
+}
+
+fn recordings(mut enc: opus.EncodeScratch, mut mic: Bytes, mut packet: Bytes) -> Bytes {
+    let mut frames: Bytes = list.with_capacity(6 * 40 * 80)
+    for slot in 0u64 .. 6 {
+        let mut state = opus.encoder()
+        for block in 0u64 .. 40 {
+            speech(slot, block, mut mic)
+            assert(opus.encode_voice(mut state, mut enc, mic, mut packet) == Ok(80))
+            list.extend(mut frames, packet)
+        }
+    }
+    frames
+}
+
+fn voice(clock: Clock, out: Stdout, data: Bytes) -> Result[(), String] waits {
+    let mut work = opus.scratch()
+    let mut enc = opus.encode_scratch()
+    check_playout(data, mut work)?
+    check_capture(mut enc, mut work)
+    let mut mic = buffer(3840)
+    let mut pcm = buffer(3840)
+    let mut packet = buffer(80)
+    let frames = recordings(mut enc, mut mic, mut packet)
+    let mut routes: Inline[opus.Encoder, 2] = [opus.encoder(); 2]
+    let mut slots: List[opus.Decoder] = list.with_capacity(6)
+    for _ in 0u64 .. 6 {
+        list.push(mut slots, opus.decoder(Mono))
+    }
+    let mut times: List[u64] = list.with_capacity(1000)
+    let mut total = 0u64
+    let mut encode_ns = 0u64
+    let mut lost_ns = 0u64
+    let mut misses = 0u64
+    let mut sum = 0u64
+    for block in 0u64 .. 1000 {
+        speech(7, block, mut mic)
+        let t = block % 40
+        let route = block / 40 % 2
+        let start = host.mono_ns(clock)
+        let captured = bound bytes 0 {
+            opus.encode_voice(mut routes[route], mut enc, mic, mut packet)
+        }
+        assert(result.unwrap(captured) == Ok(80))
+        let encoded = host.mono_ns(clock)
+        let batch = bound bytes 0 {
+            for j in 0u64 .. 6 {
+                if t == 0 {
+                    opus.reset(mut slots[j])
+                }
+                let at = (40 * j + t) * 80
+                let received = list.slice(frames, at, at + 80)
+                let v = if t % 10 == 6 {
+                    opus.decode_voice(mut slots[j], mut work, VoiceLost, mut pcm)
+                } else if t % 10 == 7 {
+                    let next = list.slice(frames, at + 80, at + 160)
+                    opus.decode_voice(mut slots[j], mut work, VoiceFec(view next), mut pcm)
+                } else {
+                    opus.decode_voice(mut slots[j], mut work, VoicePacket(view received), mut pcm)
+                }
+                assert(v == Ok(960))
+                let bits: u32 = list.word_le(pcm, 1920)
+                sum += int.widen(bits)
+            }
+        }
+        let _ = result.unwrap(batch)
+        let elapsed = host.mono_ns(clock) - start
+        list.push(mut times, elapsed)
+        encode_ns += encoded - start
+        total += elapsed
+        if t % 10 == 6 || t % 10 == 7 {
+            lost_ns += elapsed
+        }
+        if elapsed >= 20000000 {
+            misses += 1
+        }
+    }
+    list.sort_ordered(mut times)
+    assert(sum != 0)
+    let _ = stdout.write(
+        out, "blocks=1000 streams=6 losses=1200 encode_mean_ns=\(encode_ns / 1000) mean_ns=\(total / 1000) loss_mean_ns=\(lost_ns / 200) p99_ns=\(times[989]) max_ns=\(times[999]) misses=\(misses) checksum=\(sum) funded_bytes=0\n",
+    )
+    Ok(())
+}

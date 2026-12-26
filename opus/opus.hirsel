@@ -78,8 +78,21 @@ pub fn decode(
 ) -> Result[u64, Error] noalloc {
     let n = parse(mut work.layout, data)?
     capacity(d, n, pcm)?
-    let mut state = d
     let stride = 1 + flag(d.channels == Stereo)
+    decode_parsed(mut d, mut work, data, stride)?
+    for j in 0u64 .. n * stride {
+        let _ = list.set(mut pcm, j, work.output[j])
+    }
+    Ok(n)
+}
+
+fn decode_parsed(
+    mut d: Decoder,
+    mut work: Scratch,
+    data: Bytes,
+    stride: u64,
+) -> Result[(), Error] noalloc {
+    let mut state = d
     let mut at = work.layout.payload
     let mut offset = 0u64
     for i in 0u64 .. work.layout.count {
@@ -89,10 +102,7 @@ pub fn decode(
         offset += stride * work.layout.samples_per_frame
     }
     d = state
-    for j in 0u64 .. offset {
-        let _ = list.set(mut pcm, j, work.output[j])
-    }
-    Ok(n)
+    Ok(())
 }
 
 /// Conceal a missing duration in 2.5 ms units expressed as samples per channel.
@@ -122,8 +132,22 @@ pub fn recover(
 ) -> Result[u64, Error] noalloc {
     let _ = parse(mut work.layout, data)?
     capacity(d, samples, pcm)?
-    let mut state = d
     let stride = 1 + flag(d.channels == Stereo)
+    recover_parsed(mut d, mut work, data, samples, stride)?
+    for j in 0u64 .. samples * stride {
+        let _ = list.set(mut pcm, j, work.output[j])
+    }
+    Ok(samples)
+}
+
+fn recover_parsed(
+    mut d: Decoder,
+    mut work: Scratch,
+    data: Bytes,
+    samples: u64,
+    stride: u64,
+) -> Result[(), Error] noalloc {
+    let mut state = d
     let n = work.layout.samples_per_frame
     if samples < n || work.layout.mode == Celt || (d.ready && d.previous == Celt) {
         missing(mut state, mut work, samples, stride, 0)
@@ -141,8 +165,55 @@ pub fn recover(
         )?
     }
     d = state
-    for j in 0u64 .. samples * stride {
-        let _ = list.set(mut pcm, j, work.output[j])
+    Ok(())
+}
+
+pub const VOICE_MAX_PACKET_BYTES: u64 = 160
+
+/// One playout decision. VoiceFec borrows the next packet without consuming
+/// its normal playout. A successful request may have used PLC instead.
+pub scoped type VoiceInput = VoicePacket(View[Bytes]) | VoiceLost | VoiceFec(View[Bytes])
+
+fn voice_layout(mut layout: Packet, data: Bytes) -> Result[(), Error] noalloc {
+    if list.len(data) > VOICE_MAX_PACKET_BYTES {
+        return Error(InvalidPacket)
     }
-    Ok(samples)
+    if parse(mut layout, data)? != ENCODE_SAMPLES {
+        return Error(BadDuration)
+    }
+    if layout.channels != Mono {
+        return Error(BadChannels)
+    }
+    Ok(())
+}
+
+/// Play exactly 20 ms into the first 3,840 bytes as little-endian mono
+/// f32. On refusal neither stream history nor destination is changed.
+pub fn decode_voice(
+    mut d: Decoder,
+    mut work: Scratch,
+    input: VoiceInput,
+    mut pcm: Bytes,
+) -> Result[u64, Error] noalloc {
+    if d.channels != Mono {
+        return Error(BadChannels)
+    }
+    if list.len(pcm) < VOICE_PCM_BYTES {
+        return Error(BufferTooSmall)
+    }
+    match input {
+        VoicePacket(data) => {
+            voice_layout(mut work.layout, data)?
+            decode_parsed(mut d, mut work, data, 1)?
+        },
+        VoiceLost => missing(mut d, mut work, ENCODE_SAMPLES, 1, 0),
+        VoiceFec(data) => {
+            voice_layout(mut work.layout, data)?
+            recover_parsed(mut d, mut work, data, ENCODE_SAMPLES, 1)?
+        },
+    }
+    for j in 0u64 .. ENCODE_SAMPLES {
+        list.set_word_le(mut pcm, j * 4, float.to_bits32(work.output[j]))
+    }
+    Ok(ENCODE_SAMPLES)
 }

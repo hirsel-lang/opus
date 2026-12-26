@@ -5,8 +5,58 @@ with [RFC 8251](https://www.rfc-editor.org/rfc/rfc8251). This workspace has no
 foreign bindings. It decodes SILK, hybrid and CELT packets to 48 kHz
 mono or stereo, including mode and bandwidth changes, DTX, packet loss
 concealment and in-band FEC. The first encoder profile produces mono
-CELT packets at 32 kbit/s. DRED is outside this package.
-Keep live packets on the contained packages.
+CELT packets at 32 kbit/s.
+
+## Live voice
+
+Use one encoder per outgoing audience and a separate mono decoder per
+talker. Keep one scratch area for capture and another for playout, reused
+across sequential calls. The byte interface takes little-endian f32 at
+48 kHz. Allocate the buffers once, including their writable lengths.
+
+```hirsel
+let mut tx: Inline[opus.Encoder, 2] = [opus.encoder(); 2]
+let mut rx: Inline[opus.Decoder, 6] = [opus.decoder(Mono); 6]
+let mut capture = opus.encode_scratch()
+let mut playout = opus.scratch()
+let mut packet: Bytes = list.with_capacity(opus.ENCODE_BYTES)
+let mut pcm: Bytes = list.with_capacity(opus.VOICE_PCM_BYTES)
+list.fill(mut packet, opus.ENCODE_BYTES, 0)
+list.fill(mut pcm, opus.VOICE_PCM_BYTES, 0)
+```
+
+Pass exactly 3,840 bytes from the microphone and send the returned prefix.
+Keep the packet length with each queued frame.
+
+```hirsel
+let n = opus.encode_voice(mut tx[route], mut capture, mic, mut packet)?
+let data = list.slice(packet, 0, n)
+let samples = opus.decode_voice(mut rx[slot], mut playout, VoicePacket(view data), mut pcm)?
+```
+
+Choose one input per 20 ms playout block. The caller owns packet ordering.
+
+* Use `VoicePacket(view data)` for a received frame, including DTX.
+* Use `VoiceLost` when a packet is missing or late. If the queue waited
+  for that sequence number, play the late packet once when it arrives.
+  Drop packets for sequence numbers the queue has already retired.
+* Use `VoiceFec(view next)` only when the immediately following packet
+  from this stream is available. Play that packet normally next block.
+  SILK and hybrid packets can carry repair data. The local CELT encoder
+  sends none, so a repair request for its packets uses classic PLC.
+
+Call `reset(mut rx[slot])` on reassignment, audience change or restart
+and `reset_encoder(mut tx[route])` at a new capture stream. All hot calls
+are `noalloc`. Playout accepts 1–160 bytes, mono, exactly 960 samples
+total and a mono decoder. It leaves PCM and history intact on refusal.
+Only the first 3,840 output bytes are written on success.
+
+The voice encoder keeps the first three digital-zero frames at 80 bytes
+to flush overlap and silence the predictor. Then it sends up to twenty
+one-byte DTX packets between full silence packets. Any nonzero input
+resumes normal encoding immediately. This detects digital silence only.
+There is no speech classifier, neural PLC, DRED or LACE. The
+[six-stream check](bench/README.md#live-voice) measures the codec alone.
 
 ## Encoding 20 ms of mono audio
 
@@ -32,11 +82,11 @@ Scratch can be reused across streams without resetting it.
 
 The encoder uses fullband CELT with a long MDCT, intra energy prediction,
 adaptive bit allocation and pyramid vector quantization. It emits ordinary
-CBR packets during silence. Encoder DTX, FEC, SILK, hybrid, transient
+CBR packets during silence with `encode`. Encoder FEC, SILK, hybrid, transient
 switching, stereo and other rates or durations remain open.
 
 The hot call is grant-free and checked `noalloc`. State holds 120 overlap
-samples, one pre-emphasis sample and a range word. Scratch has 3,900
+samples, one pre-emphasis sample, a silence counter and a range word. Scratch has 3,900
 transform floats, 1,080 window samples, 21 energy residuals, 176 pulse
 counts, a 130-entry ranking row and a 79-byte entropy buffer plus counters.
 These capacities exclude stack temporaries and the caller's PCM and packet.

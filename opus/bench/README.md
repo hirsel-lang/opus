@@ -150,3 +150,44 @@ load below 1. The Linux hosts were shared. Repeat on quiet hardware,
 including physical Apple silicon, with the encoder and real speech
 before making a full game deadline claim. No mixer, device or listening
 test was involved.
+
+## Live voice
+
+From the pure workspace build `hirsel build bench --release --frozen -o voice-run`
+and run `./voice-run --voice`. This checks the little-endian f32 interface,
+including a route interleaved with unrelated speech, a soft ending,
+48 zero frames, DTX refresh, restart, refusal and resumed speech.
+It compares the active packets to an isolated float-list encoder and checks
+reconstruction after the 120-sample delay. Capture, playout and the timed
+batches use zero byte funding.
+
+For the independent playout comparison, use the eight hybrid packets
+above and stock libopus 1.4 with a mono 48 kHz decoder. Starting at packet
+zero, decode 0, request FEC from 2, play 2, conceal twice, play 5, conceal
+while waiting, play late 6, play 7, then play the one-byte DTX packet 78
+(hex). Compare the final range and eight PCM probes per step. Replay after
+reset with invalid packets interleaved. The reference samples are
+`round(32768 * pcm[125 + 119 * i])` for i from 0 to 7.
+
+For CELT, `low_delay()` holds packets 0, 1 and 4 from the same input
+formula, stock 1.4 restricted low delay, 32 kbit/s CBR and default
+complexity. After reset play 0 and 1, conceal, request FEC from 4, then
+play 4. Use stock 1.6.1 for this decode sequence. The CELT request is
+concealment. Stock 1.4 and 1.6.1 predict different energies on the first
+packet following that burst. Its RMS is 0.20032 and 0.07372 respectively.
+The check uses exact ranges, errors below four PCM16 units for hybrid and
+ordinary CELT probes, and relative RMS error below 0.3% for CELT loss and
+the first returning packet, where floating-point LPC differences accumulate.
+
+The timed run encodes one active microphone and plays six different
+pre-encoded synthetic talkers per 20 ms block. Every ten blocks all six
+lose two adjacent frames. The first uses PLC and the second requests
+repair from the next CELT packet. All 1,200 losses use PLC. Reset the
+six histories at each repeat of the 40-frame recording. Packet generation,
+network queues, mixing and devices are outside the clock.
+
+On Linux x86-64, a Ryzen 9 9950X VM pinned to one vCPU with release kit
+`d398c3a344` measured 1,000 blocks, 0.362 ms mean, 0.646 ms mean on loss
+blocks, 1.064 ms p99, 1.249 ms maximum and zero 20 ms misses.
+The mean encode cost was 0.049 ms. This is a timing sample on synthetic
+input, with no listening or device measurements.
