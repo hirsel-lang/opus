@@ -4,8 +4,8 @@ Native Hirsel Opus for [RFC 6716](https://www.rfc-editor.org/rfc/rfc6716)
 with [RFC 8251](https://www.rfc-editor.org/rfc/rfc8251). This workspace has no
 foreign bindings. It decodes SILK, hybrid and CELT packets to 48 kHz
 mono or stereo, including mode and bandwidth changes, DTX, packet loss
-concealment and in-band FEC. The first encoder profile produces mono
-CELT packets at 32 kbit/s.
+concealment and in-band FEC. The encoders produce mono CELT packets at
+32 kbit/s and stereo CELT packets at 64 kbit/s.
 
 ## Live voice
 
@@ -58,6 +58,47 @@ resumes normal encoding immediately. This detects digital silence only.
 There is no speech classifier, neural PLC, DRED or LACE. The
 [six-stream check](bench/README.md#live-voice) measures the codec alone.
 
+## Stereo streams
+
+`stream_encoder(application, channels, bitrate)` checks the whole profile.
+`Audio, Stereo, 64000` selects fullband dual stereo CELT, with separate
+channel histories, energies and pulse vectors in one 160-byte CBR packet.
+Silence uses the same packet size. `Voip, Mono, 32000` selects the mono
+voice path above. Other combinations return `UnsupportedProfile`.
+
+```hirsel
+let mut tx = opus.stream_encoder(Audio, Stereo, 64000)?
+let skip = opus.lookahead(tx)
+let mut enc = opus.encode_scratch()
+let mut packet: Bytes = list.with_capacity(opus.STEREO_ENCODE_BYTES)
+list.fill(mut packet, opus.STEREO_ENCODE_BYTES, 0)
+let n = opus.encode_f32(mut tx, mut enc, interleaved, mut packet)?
+```
+
+Supply 960 pairs of little-endian f32 samples in [-1, 1], left first,
+7,680 bytes total. Store `skip` in samples per channel. Both transforms
+have 120 samples of delay. To place the first input sample at a boundary
+of B samples, prepend B minus `skip` zero pairs. For circular input start
+reading `skip` pairs ahead of the desired phase. Include the delay when
+padding the final packet to preserve the tail. `reset_stream_encoder`
+clears both histories and `stream_range` without changing the profile.
+
+```hirsel
+let mut rx: Inline[opus.Decoder, 2] = [opus.decoder(Stereo); 2]
+let mut work = opus.scratch()
+let view_packet = list.slice(blob, start, end)
+let n = opus.decode_view_f32(mut rx[lane], mut work, Some(view_packet), mut pcm)?
+```
+
+Provide a pre-sized 7,680-byte output for each stereo lane. The call
+returns 960 samples per channel, accepts exactly 20 ms per packet, and
+conceals 20 ms for `None`. Call `opus.reset(mut rx[lane])` on seek.
+For the [stereo check](bench/README.md#stereo-streams), prime with
+the preceding two packets in order, discarding their PCM. The two
+lanes can share scratch sequentially. Other encoders or profiles may
+need more preroll. The audio profile uses long blocks and independent
+channel shapes throughout. It has no adaptive mid/side coding or VBR.
+
 ## Encoding 20 ms of mono audio
 
 Create one encoder per stream and one scratch area for each concurrent
@@ -83,14 +124,16 @@ Scratch can be reused across streams without resetting it.
 The encoder uses fullband CELT with a long MDCT, intra energy prediction,
 adaptive bit allocation and pyramid vector quantization. It emits ordinary
 CBR packets during silence with `encode`. Encoder FEC, SILK, hybrid, transient
-switching, stereo and other rates or durations remain open.
+switching and other rates or durations remain open.
 
 The hot call is grant-free and checked `noalloc`. State holds 120 overlap
-samples, one pre-emphasis sample, a silence counter and a range word. Scratch has 3,900
-transform floats, 1,080 window samples, 21 energy residuals, 176 pulse
-counts, a 130-entry ranking row and a 79-byte entropy buffer plus counters.
-These capacities exclude stack temporaries and the caller's PCM and packet.
-There is one 480-point FFT, at most 20 allocation boosts and 21 bands.
+samples, one pre-emphasis sample, a silence counter and a range word per
+channel. Scratch has 3,900 transform floats, 1,080 window samples, 960
+right-channel coefficients, 42 energy residuals, 176 pulse counts, a
+130-entry ranking row and a 159-byte entropy buffer plus counters. These
+capacities exclude stack temporaries and the caller's PCM and packet.
+There is one 480-point FFT per channel, at most 20 allocation boosts
+per channel and 21 bands.
 Each split halves its dimension at most four times. Each leaf searches
 at most 128 pulses in at most 176 dimensions. See the [encoder checks](encode_check/README.md)
 for stock interoperability, reconstruction error and CPU measurements.

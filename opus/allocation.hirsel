@@ -29,13 +29,17 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 // All budgets here are in eighths of a bit.
+fn boost_step(f: Frame, i: u64) -> i64 noalloc {
+    let size = signed(f.m * width(i) * f.channels)
+    order.min(8 * size, order.max(48i64, size))
+}
+
 fn boosts(mut e: entropy.Decoder, mut f: Frame) noalloc {
     let mut budget = signed(8 * f.budget)
     let mut logp = 6u64
     limits(mut f)
     for i in f.start .. f.end {
-        let size = signed(f.m * width(i) * f.channels)
-        let step = order.min(8 * size, order.max(48i64, size))
+        let step = boost_step(f, i)
         let mut p = logp
         while signed(entropy.tell_frac(e) + 8 * p) < budget && f.boost[i] < f.cap[i] {
             if !entropy.bit_logp(mut e, p) {

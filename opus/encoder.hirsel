@@ -47,14 +47,20 @@ pub opaque type Encoder {
 pub opaque type EncodeScratch {
     t: Transform,
     samples: Inline[f32, 1080],
-    error: Inline[f32, 21],
+    right: Inline[f32, 960],
+    error: Inline[f32, 42],
     y: Inline[u64, 176],
     row: Inline[u64, 130],
     left: i64,
     writer: entropy.Writer
 }
 
-pub type EncodeError: key = FrameSize | PacketCapacity | InvalidSample | BudgetExceeded
+pub type EncodeError: key =
+    FrameSize
+    | PacketCapacity
+    | InvalidSample
+    | BudgetExceeded
+    | UnsupportedProfile
 
 pub fn encoder() -> Encoder noalloc {
     Encoder(previous: 0.0, overlap: [0.0; 120], silent_frames: 0, range: 0)
@@ -70,7 +76,8 @@ pub fn encode_scratch() -> EncodeScratch noalloc {
     EncodeScratch(
         t: t,
         samples: [0.0; 1080],
-        error: [0.0; 21],
+        right: [0.0; 960],
+        error: [0.0; 42],
         y: [0; 176],
         row: [0; 130],
         left: 0,
@@ -117,10 +124,10 @@ fn analyze(mut t: Transform, x: Inline[f32, 1080]) noalloc {
     }
 }
 
-fn magnitude(t: Transform, at: u64, n: u64) -> f32 noalloc {
+fn magnitude(freq: Inline[f32, 960], at: u64, n: u64) -> f32 noalloc {
     let mut power = 0.0f32
     for j in at .. at + n {
-        power += t.freq[j] * t.freq[j]
+        power += freq[j] * freq[j]
     }
     float.sqrt(power)
 }
@@ -153,18 +160,15 @@ fn put_energy(mut w: entropy.Writer, value: i64, zero: u64, decay: u64) -> i64 n
     x
 }
 
-// Estimate remaining log amplitude after the default allocation, then
-// move at most 120 bits towards the loudest residuals. The first 17
-// bands all have a six-bit boost quantum for this mono frame size.
 fn choose_boosts(mut writer: entropy.Writer, mut f: Frame, mut score: Inline[f32, 21]) noalloc {
     for i in 0u64 .. 17 {
-        score[i] -= real(index(f.bits[i])) / real(64 * width(i))
+        score[i] -= real(index(f.bits[i])) / real(64 * width(i) * f.channels)
     }
-    for pass in 0u64 .. 20 {
+    for pass in 0u64 .. 20 * f.channels {
         let mut best = 17u64
         let mut level = -8.0f32
         for i in 0u64 .. 17 {
-            if f.bits[i] + f.boost[i] + 48 <= f.cap[i] && float.lt(level, score[i]) {
+            if f.bits[i] + f.boost[i] + boost_step(f, i) <= f.cap[i] && float.lt(level, score[i]) {
                 best = i
                 level = score[i]
             }
@@ -172,13 +176,14 @@ fn choose_boosts(mut writer: entropy.Writer, mut f: Frame, mut score: Inline[f32
         if best == 17 {
             break
         }
-        f.boost[best] += 48
-        score[best] -= 6.0 / real(8 * width(best))
+        let step = boost_step(f, best)
+        f.boost[best] += step
+        score[best] -= real(index(step)) / real(64 * width(best) * f.channels)
     }
     let mut logp = 6u64
     for i in 0u64 .. 21 {
         let mut p = logp
-        for j in 0u64 .. index(f.boost[i]) / 48 {
+        for j in 0u64 .. index(f.boost[i] / boost_step(f, i)) {
             entropy.put_bit(mut writer, true, p)
             p = 1
         }
@@ -192,34 +197,39 @@ fn choose_boosts(mut writer: entropy.Writer, mut f: Frame, mut score: Inline[f32
 }
 
 // Use long blocks and intra energy prediction. Disable the pitch filter,
-// TF switches and spreading. Even 21 maximum-cost coarse symbols leave
-// room for the entire header in this fixed 632-bit payload.
+// TF switches and spreading.
 fn encode_header(mut w: EncodeScratch, mut f: Frame) noalloc {
     entropy.put_bit(mut w.writer, false, 15)
     entropy.put_bit(mut w.writer, false, 1)
     entropy.put_bit(mut w.writer, false, 3)
     entropy.put_bit(mut w.writer, true, 3)
     let mut priority: Inline[f32, 21] = [0.0; 21]
-    let mut prev = 0.0f32
+    let mut prev: Inline[f32, 2] = [0.0; 2]
     for i in 0u64 .. 21 {
-        let amplitude = magnitude(w.t, 8 * EDGE[i], 8 * width(i))
-        let level = std.float.log2_f32(std.float.max_f32(0.000001, amplitude))
-        let target = level - MEAN[i]
-        // Approximate de-emphasis gain at the center of the band.
+        let mut peak = -28.0f32
+        for c in 0u64 .. f.channels {
+            let amplitude = if c == 0 {
+                magnitude(w.t.freq, 8 * EDGE[i], 8 * width(i))
+            } else {
+                magnitude(w.right, 8 * EDGE[i], 8 * width(i))
+            }
+            let level = std.float.log2_f32(std.float.max_f32(0.000001, amplitude))
+            peak = std.float.max_f32(peak, level)
+            let delta = std.float.max_f32(-28.0, level - MEAN[i]) - prev[c]
+            let model = 294 + 2 * i
+            let symbol = put_energy(
+                mut w.writer,
+                nearest(delta),
+                ENERGY_MODEL[model] * 128,
+                ENERGY_MODEL[model + 1] * 64,
+            )
+            let q: f32 = float.from_int(symbol)
+            w.error[c * 21 + i] = delta - q
+            prev[c] = prev[c] + q - (4915.0f32 / 32768.0) * q
+        }
         let angle = real(EDGE[i] + EDGE[i + 1]) * 0.01308996939
         let inverse = 1.7225f32 - 1.7 * std.float.cos_f32(angle)
-        priority[i] = level - 0.5 * std.float.log2_f32(real(8 * width(i)) * inverse)
-        let delta = std.float.max_f32(-28.0, target) - prev
-        let model = 294 + 2 * i
-        let symbol = put_energy(
-            mut w.writer,
-            nearest(delta),
-            ENERGY_MODEL[model] * 128,
-            ENERGY_MODEL[model + 1] * 64,
-        )
-        let q: f32 = float.from_int(symbol)
-        w.error[i] = delta - q
-        prev = prev + q - (4915.0f32 / 32768.0) * q
+        priority[i] = peak - 0.5 * std.float.log2_f32(real(8 * width(i)) * inverse)
     }
     entropy.put_bit(mut w.writer, false, 4)
     for i in 1u64 .. 21 {
@@ -237,15 +247,24 @@ fn encode_header(mut w: EncodeScratch, mut f: Frame) noalloc {
     if next_skip(mut f, mut a, false) {
         entropy.put_bit(mut w.writer, true, 1)
     }
+    if f.channels == 2 {
+        f.intensity = f.coded
+        f.dual = true
+        entropy.put_uniform(mut w.writer, f.intensity, f.coded + 1)
+        entropy.put_bit(mut w.writer, true, 1)
+    }
     distribute_remaining(mut f, a.total - a.used)
     for i in 0u64 .. 21 {
         let n = f.fine[i]
         if n > 0 {
             let count = 1u64 << n
-            let raw = nearest((w.error[i] + 0.5) * real(count) - 0.5)
-            let x = index(order.max(0i64, order.min(signed(count) - 1, raw)))
-            entropy.put_raw(mut w.writer, x, n)
-            w.error[i] -= (real(x) + 0.5) / real(count) - 0.5
+            for c in 0u64 .. f.channels {
+                let j = c * 21 + i
+                let raw = nearest((w.error[j] + 0.5) * real(count) - 0.5)
+                let x = index(order.max(0i64, order.min(signed(count) - 1, raw)))
+                entropy.put_raw(mut w.writer, x, n)
+                w.error[j] -= (real(x) + 0.5) / real(count) - 0.5
+            }
         }
     }
 }
@@ -253,11 +272,13 @@ fn encode_header(mut w: EncodeScratch, mut f: Frame) noalloc {
 fn finish_energy(mut w: EncodeScratch, f: Frame) noalloc {
     for pass in 0u64 .. 2 {
         for i in 0u64 .. 21 {
-            if entropy.written(w.writer) >= f.budget {
+            if entropy.written(w.writer) + f.channels > f.budget {
                 return
             }
             if f.fine[i] < 8 && flag(f.priority[i]) == pass {
-                entropy.put_raw(mut w.writer, flag(!float.lt(w.error[i], 0.0)), 1)
+                for c in 0u64 .. f.channels {
+                    entropy.put_raw(mut w.writer, flag(!float.lt(w.error[c * 21 + i], 0.0)), 1)
+                }
             }
         }
     }
@@ -322,6 +343,42 @@ fn encode_frame(
     if list.len(packet) < ENCODE_BYTES {
         return Error(PacketCapacity)
     }
+    let (previous, silent) = prepare_channel(state, mut work, sample, dtx)?
+    if silent && state.silent_frames >= DTX_LEAD && state.silent_frames < DTX_LEAD + DTX_REFRESH {
+        packet[0] = 248
+        state.silent_frames += 1
+        state.range = 0
+        return Ok(1)
+    }
+    work.writer = entropy.writer()
+    if silent && (state.silent_frames > 0 || state.range == 0) {
+        entropy.put_bit(mut work.writer, true, 15)
+    } else {
+        analyze(mut work.t, work.samples)
+        encode_spectrum(mut work, Mono, ENCODE_BYTES)
+    }
+    if !entropy.finish(mut work.writer, mut packet) {
+        return Error(BudgetExceeded)
+    }
+    packet[0] = 248
+    state.silent_frames = if !silent {
+        0
+    } else if state.silent_frames >= DTX_LEAD {
+        DTX_LEAD
+    } else {
+        state.silent_frames + 1
+    }
+    save_channel(mut state, work, previous)
+    state.range = entropy.encoder_range(work.writer)
+    Ok(ENCODE_BYTES)
+}
+
+fn prepare_channel(
+    state: Encoder,
+    mut work: EncodeScratch,
+    sample: scoped fn(u64) -> f32 noalloc,
+    dtx: bool,
+) -> Result[(f32, bool), EncodeError] noalloc {
     for i in 0u64 .. 120 {
         work.samples[i] = state.overlap[i]
     }
@@ -339,37 +396,103 @@ fn encode_frame(
         work.samples[120 + i] = x - 0.850006103515625 * previous
         previous = x
     }
-    if silent && state.silent_frames >= DTX_LEAD && state.silent_frames < DTX_LEAD + DTX_REFRESH {
-        packet[0] = 248
-        state.silent_frames += 1
-        state.range = 0
-        return Ok(1)
-    }
-    work.writer = entropy.writer()
-    if silent && (state.silent_frames > 0 || state.range == 0) {
-        entropy.put_bit(mut work.writer, true, 15)
-    } else {
-        analyze(mut work.t, work.samples)
-        let mut f = frame_info(3, 0, 21, Mono, 79)
-        encode_header(mut work, mut f)
-        encode_shapes(mut work, f)
-        finish_energy(mut work, f)
-    }
-    if !entropy.finish(mut work.writer, mut packet) {
-        return Error(BudgetExceeded)
-    }
-    let _ = list.set(mut packet, 0, 248)
-    state.silent_frames = if !silent {
-        0
-    } else if state.silent_frames >= DTX_LEAD {
-        DTX_LEAD
-    } else {
-        state.silent_frames + 1
-    }
+    Ok((previous, silent))
+}
+
+fn encode_spectrum(mut work: EncodeScratch, channels: Channels, packet_size: u64) noalloc {
+    let mut f = frame_info(3, 0, 21, channels, packet_size - 1)
+    encode_header(mut work, mut f)
+    encode_shapes(mut work, f)
+    finish_energy(mut work, f)
+}
+
+fn save_channel(mut state: Encoder, work: EncodeScratch, previous: f32) noalloc {
     state.previous = previous
     for i in 0u64 .. 120 {
         state.overlap[i] = work.samples[960 + i]
     }
-    state.range = entropy.encoder_range(work.writer)
-    Ok(ENCODE_BYTES)
+}
+
+pub const STEREO_ENCODE_BYTES: u64 = 160
+
+pub type Application: key = Audio | Voip
+
+pub opaque type StreamEncoder {
+    application: Application,
+    channel: Inline[Encoder, 2]
+}
+
+/// At 48 kHz, choose Audio for 64 kbit/s stereo CBR or Voip for
+/// 32 kbit/s mono with digital silence DTX. Both consume 20 ms per call.
+pub fn stream_encoder(
+    application: Application,
+    channels: Channels,
+    bitrate: i32,
+) -> Result[StreamEncoder, EncodeError] noalloc {
+    if (application == Audio && channels == Stereo && bitrate == 64000)
+        || (application == Voip && channels == Mono && bitrate == 32000) {
+        return Ok(StreamEncoder(application: application, channel: [encoder(); 2]))
+    }
+    Error(UnsupportedProfile)
+}
+
+pub fn reset_stream_encoder(mut state: StreamEncoder) noalloc {
+    state.channel = [encoder(); 2]
+}
+
+/// Real delay of the long CELT transform, in samples per channel.
+pub fn lookahead(_state: StreamEncoder) -> u64 noalloc {
+    ENCODE_LOOKAHEAD
+}
+
+pub fn stream_range(state: StreamEncoder) -> u64 noalloc {
+    state.channel[0].range
+}
+
+/// Interleaved little-endian f32. On refusal neither channel advances.
+pub fn encode_f32(
+    mut state: StreamEncoder,
+    mut work: EncodeScratch,
+    pcm: Bytes,
+    mut packet: Bytes,
+) -> Result[u64, EncodeError] noalloc {
+    if state.application == Voip {
+        return encode_voice(mut state.channel[0], mut work, pcm, mut packet)
+    }
+    if list.len(pcm) != 8 * ENCODE_SAMPLES {
+        return Error(FrameSize)
+    }
+    if list.len(packet) < STEREO_ENCODE_BYTES {
+        return Error(PacketCapacity)
+    }
+    let mut next = state
+    for pass in 0u64 .. 2 {
+        let c = 1 - pass
+        let (
+            previous,
+            _,
+        ) = prepare_channel(
+            state.channel[c],
+            mut work,
+            scoped fn(i: u64) -> f32 noalloc {
+                let bits: u32 = list.word_le(pcm, i * 8 + c * 4)
+                float.from_bits32(bits)
+            },
+            false,
+        )?
+        save_channel(mut next.channel[c], work, previous)
+        analyze(mut work.t, work.samples)
+        if c == 1 {
+            work.right = work.t.freq
+        }
+    }
+    work.writer = entropy.stereo_writer()
+    encode_spectrum(mut work, Stereo, STEREO_ENCODE_BYTES)
+    if !entropy.finish(mut work.writer, mut packet) {
+        return Error(BudgetExceeded)
+    }
+    packet[0] = 252
+    next.channel[0].range = entropy.encoder_range(work.writer)
+    state = next
+    Ok(STEREO_ENCODE_BYTES)
 }

@@ -90,8 +90,8 @@ fn put_angle(mut w: EncodeScratch, at: u64, half: u64, q: u64) -> u64 noalloc {
     if q == 1 {
         return 0
     }
-    let a = magnitude(w.t, at, half)
-    let b = magnitude(w.t, at + half, half)
+    let a = magnitude(w.t.freq, at, half)
+    let b = magnitude(w.t.freq, at + half, half)
     let theta = if float.eq(a + b, 0.0) {
         0.7853981634f32
     } else {
@@ -168,7 +168,15 @@ fn encode_shapes(mut w: EncodeScratch, f: Frame) noalloc {
         w.left = signed(8 * f.budget) - tell - 1
         let share = balance / signed(order.min(3u64, f.coded - i))
         let bits = order.max(0i64, order.min(16383i64, order.min(w.left + 1, f.bits[i] + share)))
-        encode_partition(mut w, i, 8 * EDGE[i], 8 * width(i), bits, 3)
+        let at = 8 * EDGE[i]
+        let n = 8 * width(i)
+        encode_partition(mut w, i, at, n, bits / signed(f.channels), 3)
+        if f.dual {
+            for j in at .. at + n {
+                w.t.freq[j] = w.right[j]
+            }
+            encode_partition(mut w, i, at, n, bits / 2, 3)
+        }
         balance += f.bits[i] + tell
     }
 }

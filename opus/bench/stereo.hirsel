@@ -1,0 +1,190 @@
+fn diagnostic(track: u64, block: u64, mut pcm: Bytes) noalloc {
+    let mut random = 17 + 97 * track + block
+    for i in 0u64 .. 960 {
+        let t: f32 = float.from_int(960 * block + i)
+        for c in 0u64 .. 2 {
+            random = int.wrapping_add(int.wrapping_mul(random, 1664525u64), 1013904223u64)
+            let phase: f32 = 0.041 + 0.093 * float.from_int(c) + 0.05 * float.from_int(track)
+            let sample = if block < 16 {
+                0.4f32 * std.float.sin_f32(t * phase)
+            } else if block < 20 {
+                0.0f32
+            } else if block < 24 {
+                if i == 119 + c * 480 {
+                    1.0f32
+                } else {
+                    0.0f32
+                }
+            } else if block < 32 {
+                if c == track {
+                    0.0f32
+                } else {
+                    0.35f32 * std.float.sin_f32(t * phase)
+                }
+            } else if block < 40 {
+                let x = 0.6f32 * std.float.sin_f32(t * 0.091)
+                if track == 0 || c == 0 {
+                    x
+                } else {
+                    -x
+                }
+            } else if block < 44 {
+                if (block + c + track) % 2 == 0 {
+                    1.0f32
+                } else {
+                    -1.0f32
+                }
+            } else {
+                (float.from_int(random >> 40) : f32) / 8388608.0 - 1.0
+            }
+            list.set_word_le(mut pcm, 8 * i + 4 * c, float.to_bits32(sample))
+        }
+    }
+}
+
+fn check_profiles(mut enc: opus.EncodeScratch) {
+    let apps: Inline[opus.Application, 2] = [Audio, Voip]
+    let layouts: Inline[opus.Channels, 2] = [Mono, Stereo]
+    for app in apps {
+        for channels in layouts {
+            for rate in [32000i32, 64000i32, 160000i32] {
+                let ok = (app == Audio && channels == Stereo && rate == 64000)
+                    || (app == Voip && channels == Mono && rate == 32000)
+                match opus.stream_encoder(app, channels, rate) {
+                    Ok(_) => assert(ok),
+                    Error(e) => assert(!ok && e == UnsupportedProfile),
+                }
+            }
+        }
+    }
+    let mut tx = result.unwrap(opus.stream_encoder(Voip, Mono, 32000))
+    let silence = buffer(3840)
+    let mut packet = buffer(80)
+    for i in 0u64 .. 4 {
+        let n = result.unwrap(opus.encode_f32(mut tx, mut enc, silence, mut packet))
+        assert(
+            n
+                == (
+                    if i == 3 {
+                        1u64
+                    } else {
+                        80u64
+                    }
+                )
+                && packet[0] == 248,
+        )
+    }
+}
+
+fn stereo(out: Stdout, data: Bytes) -> Result[(), String] waits {
+    let mut enc = opus.encode_scratch()
+    let mut work = opus.scratch()
+    check_playout(data, mut work)?
+    check_capture(mut enc, mut work)
+    check_profiles(mut enc)
+    let initial = result.unwrap(opus.stream_encoder(Audio, Stereo, 64000))
+    let skip = opus.lookahead(initial)
+    assert(skip == 120)
+    let mut tx: Inline[opus.StreamEncoder, 2] = [initial; 2]
+    let mut rx: Inline[opus.Decoder, 2] = [opus.decoder(Stereo); 2]
+    let mut input = buffer(7680)
+    let mut pcm = buffer(7681)
+    let mut packet = buffer(161)
+    let mut short = buffer(159)
+    let mut archive: Bytes = list.with_capacity(2 * 96 * 160)
+    let mut trace: Bytes = list.with_capacity(2 * 96 * (4 + 160 + 7680 + 7680))
+    let mut signal: Inline[f32, 4] = [0.0; 4]
+    let mut error: Inline[f32, 4] = [0.0; 4]
+    packet[160] = 123
+    pcm[7680] = 123
+    let measured = bound bytes 0 {
+        assert(opus.encode_f32(mut tx[0], mut enc, input, mut short) == Error(PacketCapacity))
+        assert(opus.encode_f32(mut tx[1], mut enc, short, mut packet) == Error(FrameSize))
+        assert(opus.decode_view_f32(mut rx[0], mut work, None, mut short) == Error(BufferTooSmall))
+        for block in 0u64 .. 96 {
+            for lane in 0u64 .. 2 {
+                diagnostic(lane, block, mut input)
+                let old = opus.stream_range(tx[lane])
+                let pos = 7672 + 4 * lane
+                let saved: u32 = list.word_le(input, pos)
+                list.set_word_le(mut input, pos, 0x7f800000u32)
+                let before = packet[100]
+                assert(
+                    opus.encode_f32(mut tx[lane], mut enc, input, mut packet)
+                        == Error(InvalidSample),
+                )
+                assert(opus.stream_range(tx[lane]) == old && packet[100] == before)
+                list.set_word_le(mut input, pos, saved)
+                assert(opus.encode_f32(mut tx[lane], mut enc, input, mut packet) == Ok(160))
+                assert(packet[0] == 252 && packet[160] == 123)
+                let view_packet = list.slice(packet, 0, 160)
+                assert(
+                    opus.decode_view_f32(mut rx[lane], mut work, Some(view_packet), mut pcm)
+                        == Ok(960),
+                )
+                assert(opus.final_range(rx[lane]) == opus.stream_range(tx[lane]))
+                assert(pcm[7680] == 123)
+                list.append(mut archive, view_packet)
+                list.put_word_le(mut trace, (int.narrow(opus.stream_range(tx[lane])) : u32))
+                list.append(mut trace, view_packet)
+                list.extend(mut trace, input)
+                list.append(mut trace, list.slice(pcm, 0, 7680))
+                let mut peak: Inline[u64, 2] = [0, 1]
+                for i in 0u64 .. 1920 {
+                    let x = read_sample(pcm, i)
+                    assert(float.lt(float.abs(x), 8.0))
+                    if float.gt(float.abs(x), float.abs(read_sample(pcm, peak[i % 2]))) {
+                        peak[i % 2] = i
+                    }
+                    if block < 16 && i >= skip * 2 {
+                        let j = 2 * lane + i % 2
+                        let y = read_sample(input, i - skip * 2)
+                        signal[j] += y * y
+                        error[j] += (x - y) * (x - y)
+                    }
+                }
+                if block >= 20 && block < 24 {
+                    assert(peak[0] == 2 * (119 + skip))
+                    assert(peak[1] == 2 * (599 + skip) + 1)
+                }
+            }
+        }
+        for j in 0u64 .. 4 {
+            assert(float.gt(signal[j], 10.0 * error[j]))
+        }
+        for lane in 0u64 .. 2 {
+            opus.reset_stream_encoder(mut tx[lane])
+            assert(opus.stream_range(tx[lane]) == 0)
+            diagnostic(lane, 0, mut input)
+            assert(opus.encode_f32(mut tx[lane], mut enc, input, mut packet) == Ok(160))
+            for i in 0u64 .. 160 {
+                assert(packet[i] == archive[lane * 160 + i])
+            }
+        }
+        for target in [95u64, 27u64, 4u64, 39u64, 52u64] {
+            for lane in 0u64 .. 2 {
+                opus.reset(mut rx[lane])
+                assert(opus.final_range(rx[lane]) == 0)
+            }
+            for block in target - 2 .. target + 1 {
+                for lane in 0u64 .. 2 {
+                    let record = 2 * block + lane
+                    let packet_at = record * 160
+                    let v = list.slice(archive, packet_at, packet_at + 160)
+                    assert(
+                        opus.decode_view_f32(mut rx[lane], mut work, Some(v), mut pcm) == Ok(960),
+                    )
+                    if block == target {
+                        let at = record * (4 + 160 + 7680 + 7680) + 4 + 160 + 7680
+                        for i in 0u64 .. 7680 {
+                            assert(pcm[i] == trace[at + i])
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let _ = result.unwrap(measured)
+    stdout.write_bytes(out, trace) ?=> |_| "cannot write stereo trace"
+    Ok(())
+}

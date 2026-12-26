@@ -191,3 +191,30 @@ On Linux x86-64, a Ryzen 9 9950X VM pinned to one vCPU with release kit
 blocks, 1.064 ms p99, 1.249 ms maximum and zero 20 ms misses.
 The mean encode cost was 0.049 ms. This is a timing sample on synthetic
 input, with no listening or device measurements.
+
+## Stereo streams
+
+Build the same executable and run `./voice-run --stereo > stereo.bin`.
+This mode checks the application matrix, mono voice vectors, invalid
+sample and buffer refusals, reset, stereo signal delay and two interleaved
+tracks. Both lanes share one encode scratch and one decode scratch.
+The encoder and decoder run with zero byte funding. The test seeks to
+five positions on each track by resetting, warming with two preceding
+packets and comparing the target's entire PCM to continuous playback.
+
+Each of the 192 little-endian records contains a u32 final range, a
+160-byte packet, 7,680 input bytes and 7,680 decoded bytes. PCM is
+interleaved stereo f32 at 48 kHz. Records alternate tracks 0 and 1.
+Keep a stock stereo decoder per track and feed one packet per call to
+`opus_decode_float` with capacity 960 and FEC off. Check 960 samples,
+`OPUS_GET_FINAL_RANGE` and every decoded sample. Inputs are diagnostic
+sine waves, silence, isolated impulses, single-channel, correlated and
+opposite-polarity signals, DC and deterministic noise.
+
+On x86-64 Linux, stock libopus 1.4 agreed on all 192 lengths and ranges.
+The maximum absolute difference from the Hirsel decoder over all 368,640
+values was 0.043 PCM16 units before rounding. The left and right impulse
+peaks were delayed by 120 samples. On the first 16 diagnostic frames
+per track, comparing each input channel to stock output from sample 120
+of each frame gave 32.35–35.10 dB SNR after delay compensation. These
+measurements do not assess perceptual quality on program material.

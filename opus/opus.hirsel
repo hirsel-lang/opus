@@ -212,8 +212,37 @@ pub fn decode_voice(
             recover_parsed(mut d, mut work, data, ENCODE_SAMPLES, 1)?
         },
     }
-    for j in 0u64 .. ENCODE_SAMPLES {
+    write_pcm(work, ENCODE_SAMPLES, mut pcm)
+    Ok(ENCODE_SAMPLES)
+}
+
+fn write_pcm(work: Scratch, count: u64, mut pcm: Bytes) noalloc {
+    for j in 0u64 .. count {
         list.set_word_le(mut pcm, j * 4, float.to_bits32(work.output[j]))
     }
+}
+
+/// Stream 20 ms from a packet view to interleaved little-endian f32.
+/// The decoder selects mono or stereo output. None conceals one block.
+pub fn decode_view_f32(
+    mut d: Decoder,
+    mut work: Scratch,
+    packet: Option[View[Bytes]],
+    mut pcm: Bytes,
+) -> Result[u64, Error] noalloc {
+    let stride = 1 + flag(d.channels == Stereo)
+    if list.len(pcm) < 4 * ENCODE_SAMPLES * stride {
+        return Error(BufferTooSmall)
+    }
+    match packet {
+        Some(data) => {
+            if parse(mut work.layout, data)? != ENCODE_SAMPLES {
+                return Error(BadDuration)
+            }
+            decode_parsed(mut d, mut work, data, stride)?
+        },
+        None => missing(mut d, mut work, ENCODE_SAMPLES, stride, 0),
+    }
+    write_pcm(work, ENCODE_SAMPLES * stride, mut pcm)
     Ok(ENCODE_SAMPLES)
 }

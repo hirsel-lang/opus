@@ -29,7 +29,8 @@
 // endpoint may carry into bytes already emitted. Raw bits grow from
 // the opposite end and can share the last, partially used range byte.
 pkg opaque type Writer {
-    data: Inline[u8, 79],
+    data: Inline[u8, 159],
+    size: u64,
     front: u64,
     raw_bits: u64,
     low: u64,
@@ -38,7 +39,21 @@ pkg opaque type Writer {
 }
 
 pkg fn writer() -> Writer noalloc {
-    Writer(data: [0; 79], front: 0, raw_bits: 0, low: 0, width: 2147483648, failed: false)
+    Writer(
+        data: [0; 159],
+        size: 79,
+        front: 0,
+        raw_bits: 0,
+        low: 0,
+        width: 2147483648,
+        failed: false,
+    )
+}
+
+pkg fn stereo_writer() -> Writer noalloc {
+    let mut w = writer()
+    w.size = 159
+    w
 }
 
 pkg fn encoder_range(w: Writer) -> u64 noalloc {
@@ -54,7 +69,7 @@ pkg fn fractional(w: Writer) -> u64 noalloc {
 }
 
 fn emit(mut w: Writer) noalloc {
-    if w.front >= 79 {
+    if w.front >= w.size {
         w.failed = true
         return
     }
@@ -98,7 +113,7 @@ pkg fn put_bit(mut w: Writer, one: bool, logp: u64) noalloc {
 }
 
 pkg fn put_raw(mut w: Writer, value: u64, bits: u64) noalloc {
-    if w.raw_bits + bits > 632 {
+    if w.raw_bits + bits > 8 * w.size {
         w.failed = true
         return
     }
@@ -108,7 +123,7 @@ pkg fn put_raw(mut w: Writer, value: u64, bits: u64) noalloc {
         let shift = w.raw_bits % 8
         let n = order.min(left, 8 - shift)
         let byte: u8 = int.truncate((x & ((1u64 << n) - 1)) << shift)
-        w.data[78 - w.raw_bits / 8] |= byte
+        w.data[w.size - 1 - w.raw_bits / 8] |= byte
         x >>= n
         left -= n
         w.raw_bits += n
@@ -125,7 +140,7 @@ pkg fn put_uniform(mut w: Writer, value: u64, total: u64) noalloc {
 // Choose the shortest binary prefix wholly inside the final interval.
 // The remaining low bits in that byte belong to the raw-bit stream.
 pkg fn finish(mut w: Writer, mut packet: Bytes) -> bool noalloc {
-    if w.failed || written(w) > 632 || list.len(packet) < 80 {
+    if w.failed || written(w) > 8 * w.size || list.len(packet) <= w.size {
         return false
     }
     let mut bits = 32 - ilog(w.width)
@@ -143,7 +158,7 @@ pkg fn finish(mut w: Writer, mut packet: Bytes) -> bool noalloc {
     if w.failed {
         return false
     }
-    for i in 0u64 .. 79 {
+    for i in 0u64 .. w.size {
         let _ = list.set(mut packet, 1 + i, w.data[i])
     }
     true
