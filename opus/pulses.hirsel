@@ -119,20 +119,60 @@ fn rotation(mut x: Inline[f32, 4368], at: u64, n: u64, step: u64, c: f32, s: f32
     }
 }
 
-// The same with a step of one, where one value of each pair stays at hand.
+// The same with a step of one, where one value of each pair stays at hand. Four turns first add up
+// what they owe each other, and then what they all owe the value from before.
 fn rotation1(mut x: Inline[f32, 4368], at: u64, n: u64, c: f32, s: f32) noalloc {
+    let zero: Four = simd.splat(0.0)
+    let cs: Four = simd.splat(c)
+    let ss: Four = simd.splat(s)
+    let twice: Four = simd.splat(s * s)
     let mut a = x[at]
-    for i in at .. at + n - 1 {
+    let mut i = at
+    let end = at + n - 1
+    if n > 4 {
+        let fade: Four = simd.from([s, s * s, s * s * s, s * s * (s * s)])
+        let mut last: Four = simd.splat(a)
+        while i + 4 <= end {
+            let b: Four = inline.lanes(x, i + 1)
+            let mut v = simd.mul(cs, b)
+            v = simd.add(v, simd.mul(simd.shuffle(zero, v, [0, 4, 5, 6]), ss))
+            v = simd.add(v, simd.mul(simd.shuffle(zero, v, [0, 1, 4, 5]), twice))
+            v = simd.add(v, simd.mul(simd.shuffle(last, last, [3, 3, 3, 3]), fade))
+            let before: Four = simd.shuffle(last, v, [3, 4, 5, 6])
+            inline.set_lanes(mut x, i, simd.sub(simd.mul(cs, before), simd.mul(ss, b)))
+            last = v
+            i += 4
+        }
+        a = simd.extract(last, 3)
+    }
+    while i < end {
         let b = x[i + 1]
         x[i] = c * a - s * b
         a = c * b + s * a
+        i += 1
     }
-    x[at + n - 1] = a
+    x[end] = a
     if n < 3 {
         return
     }
-    let mut i = at + n - 2
+    i = end - 1
     let mut b = x[i]
+    if n > 5 {
+        let fade: Four = simd.from([s * s * (s * s), -(s * s * s), s * s, -s])
+        let mut last: Four = simd.splat(b)
+        while i >= at + 4 {
+            let a: Four = inline.lanes(x, i - 4)
+            let mut v = simd.mul(cs, a)
+            v = simd.sub(v, simd.mul(simd.shuffle(v, zero, [1, 2, 3, 4]), ss))
+            v = simd.add(v, simd.mul(simd.shuffle(v, zero, [2, 3, 4, 5]), twice))
+            v = simd.add(v, simd.mul(simd.shuffle(last, last, [0, 0, 0, 0]), fade))
+            let before: Four = simd.shuffle(v, last, [1, 2, 3, 4])
+            inline.set_lanes(mut x, i - 3, simd.add(simd.mul(cs, before), simd.mul(ss, a)))
+            last = v
+            i -= 4
+        }
+        b = simd.extract(last, 0)
+    }
     while i > at {
         i -= 1
         let a = x[i]
@@ -143,9 +183,6 @@ fn rotation1(mut x: Inline[f32, 4368], at: u64, n: u64, c: f32, s: f32) noalloc 
 }
 
 fn spread_pulses(mut s: Spectrum, at: u64, n: u64, k: u64, blocks: u64) noalloc {
-    if 2 * k >= n || s.spread == 0 {
-        return
-    }
     let gain = real(n) / real(n + (20 - 5 * s.spread) * k)
     let angle = 0.7853981633974483f32 * gain * gain
     let c = std.float.cos_f32(angle)
@@ -167,15 +204,16 @@ fn spread_pulses(mut s: Spectrum, at: u64, n: u64, k: u64, blocks: u64) noalloc 
 }
 
 // `amp` with the sign of -1 where `minus` is all ones.
-fn signed_pulses(amp: u32, minus: u32) -> f32 noalloc {
+fn signed_pulses(amp: u64, minus: u64) -> f32 noalloc {
     let v: i32 = int.truncate(int.wrapping_sub(amp ^ minus, minus))
     float.from_int(v)
 }
 
-// Place the pulses of one codeword and return the blocks that have any.
+// Place the pulses of one codeword and return the blocks that have any. The table is PLACES.
 fn pulses(
     mut e: entropy.Decoder,
     mut s: Spectrum,
+    table: Inline[u32, 4557],
     at: u64,
     n: u64,
     count: u64,
@@ -184,65 +222,74 @@ fn pulses(
 ) -> u64 noalloc {
     clear(mut s.x, at, at + n)
     let mut row = row_at(n) + count
-    let first: u64 = int.widen(PLACES[row])
-    let more: u64 = int.widen(PLACES[row + 1])
-    let mut code: u32 = int.narrow(entropy.uniform(mut e, first + more))
-    let mut k: u32 = int.narrow(count)
-    let mut energy = 0u32
-    let mut left = n
-    while k > 0 && left > 2 {
-        let least = PLACES[row]
-        let above = PLACES[row + 1]
-        if code >= least && code < above {
-            code -= least
+    let first: u64 = int.widen(table[row])
+    let more: u64 = int.widen(table[row + 1])
+    let mut code = entropy.uniform(mut e, first + more)
+    let mut k = count
+    // The energy of at most 128 pulses, and differences within one codebook, never wrap.
+    let mut energy = 0u64
+    let mut i = at
+    let last = at + n - 2
+    let turn = at + int.saturating_sub(n, 15)
+    while k > 0 && i < last {
+        let (width, stop) = if i < turn {
+            (NARROW, turn)
         } else {
-            let minus = if code >= above {
-                4294967295u32
+            (ROW, last)
+        }
+        while k > 0 && i < stop {
+            let least: u64 = int.widen(table[row])
+            let above: u64 = int.widen(table[row + 1])
+            let past = int.wrapping_sub(code, least)
+            let none = int.wrapping_sub(above, least)
+            if past < none {
+                code = past
             } else {
-                0
-            }
-            code -= above & minus
-            let start = k
-            row -= 1
-            k -= 1
-            let mut below = PLACES[row]
-            while below > code {
+                let minus = if code < least {
+                    0u64
+                } else {
+                    18446744073709551615
+                }
+                code = int.wrapping_sub(code, above & minus)
+                let start = row
                 row -= 1
-                k -= 1
-                below = PLACES[row]
+                let mut below: u64 = int.widen(table[row])
+                while below > code {
+                    row -= 1
+                    below = int.widen(table[row])
+                }
+                code = int.wrapping_sub(code, below)
+                let amp = int.wrapping_sub(start, row)
+                k = int.wrapping_sub(k, amp)
+                energy = int.wrapping_add(energy, int.wrapping_mul(amp, amp))
+                s.x[i] = signed_pulses(amp, minus)
             }
-            code -= below
-            let amp = start - k
-            energy += amp * amp
-            s.x[at + n - left] = signed_pulses(amp, minus)
+            row -= width
+            i += 1
         }
-        row -= if left <= 15 {
-            ROW
-        } else {
-            NARROW
-        }
-        left -= 1
     }
     if k > 0 {
         let above = 2 * k + 1
-        let mut minus = 0u32
+        let mut minus = 0u64
         if code >= above {
             code -= above
-            minus = 4294967295
+            minus = 18446744073709551615
         }
-        let last = (code + 1) >> 1
-        energy += (k - last) * (k - last) + last * last
-        s.x[at + n - 2] = signed_pulses(k - last, minus)
-        s.x[at + n - 1] = signed_pulses(last, int.wrapping_sub(code & 1, 1))
+        let low = (code + 1) >> 1
+        let high = int.wrapping_sub(k, low)
+        energy += int.wrapping_mul(high, high) + int.wrapping_mul(low, low)
+        s.x[last] = signed_pulses(high, minus)
+        s.x[last + 1] = signed_pulses(low, int.wrapping_sub(code & 1, 1))
     }
     let mask = if blocks == 1 {
         1
     } else {
         touched(s, at, n / blocks, blocks)
     }
-    let total: i32 = int.narrow(energy)
-    scale_in_place(mut s.x, at, n, gain / float.sqrt(float.from_int(total)))
-    spread_pulses(mut s, at, n, count, blocks)
+    scale_in_place(mut s.x, at, n, gain / float.sqrt(real(energy)))
+    if 2 * count < n && s.spread != 0 {
+        spread_pulses(mut s, at, n, count, blocks)
+    }
     mask
 }
 

@@ -189,7 +189,7 @@ fn partition(
         } else {
             (8 + q % 8) << (q / 8 - 1)
         }
-        return pulses(mut e, mut s, at, n, k, blocks, gain)
+        return pulses(mut e, mut s, PLACES, at, n, k, blocks, gain)
     }
     let half = n / 2
     let b = (blocks + 1) / 2
