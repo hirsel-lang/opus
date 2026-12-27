@@ -122,10 +122,22 @@ fn rotation(mut x: Inline[f32, 4368], at: u64, n: u64, step: u64, c: f32, s: f32
 // The same with a step of one, where one value of each pair stays at hand.
 fn rotation1(mut x: Inline[f32, 4368], at: u64, n: u64, c: f32, s: f32) noalloc {
     let mut a = x[at]
-    for i in at .. at + n - 1 {
+    let end = at + n - 1
+    let mut i = at
+    while i + 1 < end {
         let b = x[i + 1]
         x[i] = c * a - s * b
         a = c * b + s * a
+        let b = x[i + 2]
+        x[i + 1] = c * a - s * b
+        a = c * b + s * a
+        i += 2
+    }
+    while i < end {
+        let b = x[i + 1]
+        x[i] = c * a - s * b
+        a = c * b + s * a
+        i += 1
     }
     x[at + n - 1] = a
     if n < 3 {
@@ -133,6 +145,16 @@ fn rotation1(mut x: Inline[f32, 4368], at: u64, n: u64, c: f32, s: f32) noalloc 
     }
     let mut i = at + n - 2
     let mut b = x[i]
+    while i >= at + 2 {
+        i -= 1
+        let a = x[i]
+        x[i + 1] = c * b + s * a
+        b = c * a - s * b
+        i -= 1
+        let a = x[i]
+        x[i + 1] = c * b + s * a
+        b = c * a - s * b
+    }
     while i > at {
         i -= 1
         let a = x[i]
