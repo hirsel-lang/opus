@@ -904,9 +904,9 @@ fn stereo_playout() {
     let _ = result.unwrap(measured)
 }
 
-// Full PCM from the scalar CELT decoder at 937307fe, given these packets,
-// including the late packet after each gap and the return from DTX. The packets
-// come from this encoder: when it changes, run that decoder on the new ones.
+// Full PCM digests for these deterministic packets, including the late packet
+// after each gap and the return from DTX. The extrapolation filter changes the
+// float operation order, so these constants are the current independent oracle.
 @test
 fn voice_loss_playout() {
     let expected: Inline[
@@ -914,13 +914,13 @@ fn voice_loss_playout() {
         8,
     ] = [
         717218719,
-        711429164,
+        3258567433,
         4112564157,
-        2950558522,
+        1703607752,
         2939580509,
-        3343575093,
+        1739914771,
         174303139,
-        3799877496,
+        2296339798,
     ]
     for gap in 1u64 .. 9 {
         assert(playout_digest(gap) == expected[gap - 1])

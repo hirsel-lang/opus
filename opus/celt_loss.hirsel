@@ -325,44 +325,58 @@ fn extrapolate(
     }
     let mut original = 0.0f32
     let mut generated = 0.0f32
-    let mut j = 0u64
-    for i in 0u64 .. n + 120 {
-        if j == lag {
-            j = 0
-            amp *= decay
+    let total = n + 120
+    if single {
+        for i in 0u64 .. total {
+            if i % lag == 0 && i != 0 {
+                amp *= decay
+            }
+            let source = s.x[FOLD + len + i % lag]
+            original += source * source
+            let mut v = amp * s.x[FOLD + len - lag + i % lag]
+            v -= a[0] * s.x[i + 23]
+            if float.eq(v, 0.0) {
+                for k in 1u64 .. 24 {
+                    v -= a[k] * s.x[i + 23 - k]
+                }
+            }
+            s.x[i + 24] = v
+            generated += v * v
         }
-        let source = s.x[FOLD + len + j]
-        original += source * source
-        let mut v = amp * s.x[FOLD + len - lag + j]
-        j += 1
-        v -= a[0] * s.x[i + 23]
-        if !single || float.eq(v, 0.0) {
-            v -= a[1] * s.x[i + 22]
-            v -= a[2] * s.x[i + 21]
-            v -= a[3] * s.x[i + 20]
-            v -= a[4] * s.x[i + 19]
-            v -= a[5] * s.x[i + 18]
-            v -= a[6] * s.x[i + 17]
-            v -= a[7] * s.x[i + 16]
-            v -= a[8] * s.x[i + 15]
-            v -= a[9] * s.x[i + 14]
-            v -= a[10] * s.x[i + 13]
-            v -= a[11] * s.x[i + 12]
-            v -= a[12] * s.x[i + 11]
-            v -= a[13] * s.x[i + 10]
-            v -= a[14] * s.x[i + 9]
-            v -= a[15] * s.x[i + 8]
-            v -= a[16] * s.x[i + 7]
-            v -= a[17] * s.x[i + 6]
-            v -= a[18] * s.x[i + 5]
-            v -= a[19] * s.x[i + 4]
-            v -= a[20] * s.x[i + 3]
-            v -= a[21] * s.x[i + 2]
-            v -= a[22] * s.x[i + 1]
-            v -= a[23] * s.x[i]
+    } else {
+        let mut excitation: Inline[f32, 1080] = [0.0; 1080]
+        let mut at = 0u64
+        let mut source_at = 0u64
+        while at < total {
+            let count = order.min(lag - source_at, total - at)
+            for j in 0u64 .. count {
+                let source = s.x[FOLD + len + source_at + j]
+                original += source * source
+                excitation[at + j] = amp * s.x[FOLD + len - lag + source_at + j]
+            }
+            at += count
+            source_at += count
+            if source_at == lag {
+                source_at = 0
+                amp *= decay
+            }
         }
-        s.x[i + 24] = v
-        generated += v * v
+        for group in 0u64 .. total / 4 {
+            let i = group * 4
+            let mut sums: Four = inline.lanes(excitation, i)
+            for k in 3u64 .. 24 {
+                sums = simd.sub(sums, simd.mul(inline.lanes(s.x, i + 23 - k), simd.splat(a[k])))
+            }
+            let mut x0 = simd.extract(sums, 0) - a[0] * s.x[i + 23] - a[1] * s.x[i + 22] - a[2] * s.x[i + 21]
+            let mut x1 = simd.extract(sums, 1) - a[0] * x0 - a[1] * s.x[i + 23] - a[2] * s.x[i + 22]
+            let mut x2 = simd.extract(sums, 2) - a[0] * x1 - a[1] * x0 - a[2] * s.x[i + 23]
+            let mut x3 = simd.extract(sums, 3) - a[0] * x2 - a[1] * x1 - a[2] * x0
+            s.x[i + 24] = x0
+            s.x[i + 25] = x1
+            s.x[i + 26] = x2
+            s.x[i + 27] = x3
+            generated += x0 * x0 + x1 * x1 + x2 * x2 + x3 * x3
+        }
     }
     if !float.lt(0.2 * generated, original) {
         for i in 0u64 .. n + 120 {
