@@ -90,9 +90,29 @@ fn postfilter(mut line: Inline[f32, 4336], at: u64, n: u64, st: Filters, next: F
     cross(mut line, at, st.last, st.current)
     if n > 120 {
         cross(mut line, at + 120, st.current, next)
+        let first = at + 240 - next.period
+        let mut prev: Eight = inline.lanes(line, first - 2)
         for k in 30u64 .. n / 8 {
-            let v = simd.add(comb(line, at + 8 * k, next), inline.lanes(line, at + 8 * k))
+            let p = at + 8 * k - next.period
+            let fresh: Eight = inline.lanes(line, p + 6)
+            let g = next.taps * 3
+            let a: Eight = simd.shuffle(prev, fresh, [2, 3, 4, 5, 6, 7, 8, 9])
+            let b0: Eight = simd.shuffle(prev, fresh, [1, 2, 3, 4, 5, 6, 7, 8])
+            let b1: Eight = simd.shuffle(prev, fresh, [3, 4, 5, 6, 7, 8, 9, 10])
+            let d1: Eight = simd.shuffle(prev, fresh, [4, 5, 6, 7, 8, 9, 10, 11])
+            let b = simd.add(b0, b1)
+            let d = simd.add(prev, d1)
+            let near = simd.add(
+                simd.mul(a, simd.splat(TAPS[g])),
+                simd.mul(b, simd.splat(TAPS[g + 1])),
+            )
+            let filtered: Eight = simd.mul(
+                simd.splat(next.gain),
+                simd.add(near, simd.mul(d, simd.splat(TAPS[g + 2]))),
+            )
+            let v = simd.add(filtered, inline.lanes(line, at + 8 * k))
             inline.set_lanes(mut line, at + 8 * k, v)
+            prev = fresh
         }
     }
 }
