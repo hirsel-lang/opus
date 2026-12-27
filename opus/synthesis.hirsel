@@ -46,10 +46,7 @@ const TAPS: Inline[
 // Make room for n samples at the end of one channel's history.
 fn advance(mut line: Inline[f32, 4336], c: u64, n: u64) noalloc {
     let base = c * LINE
-    for k in 0u64 .. (LINE - n) / 8 {
-        let v: Eight = inline.lanes(line, base + n + 8 * k)
-        inline.set_lanes(mut line, base + 8 * k, v)
-    }
+    inline.copy_within(mut line, base + n, base, LINE - n)
 }
 
 // Eight samples of the pitch filter. The shortest period is 15, so they only read finished ones.
