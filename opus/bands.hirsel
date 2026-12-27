@@ -532,15 +532,27 @@ fn merge(mut x: Inline[f32, 4368], at: u64, n: u64, mid: f32, inverted: bool) no
     } else {
         1.0
     }
-    let mut cross = 0.0f32
-    let mut power = 0.0f32
-    for j in at .. at + n {
-        let side = x[960 + j]
-        cross += x[j] * side
-        power += side * side
+    let mut cross: Four = simd.splat(0.0)
+    let mut power: Four = simd.splat(0.0)
+    let four = n / 4
+    for k in 0u64 .. four {
+        let j = at + 4 * k
+        let values: Four = inline.lanes(x, j)
+        let side: Four = inline.lanes(x, 960 + j)
+        cross = simd.add(cross, simd.mul(side, values))
+        power = simd.add(power, simd.mul(side, side))
     }
-    let l = mid * mid + power - 2.0 * mid * cross
-    let r = mid * mid + power + 2.0 * mid * cross
+    let cross_pair: Four = simd.add(cross, simd.shuffle(cross, cross, [2, 3, 0, 1]))
+    let power_pair: Four = simd.add(power, simd.shuffle(power, power, [2, 3, 0, 1]))
+    let mut cross_sum = simd.extract(cross_pair, 0) + simd.extract(cross_pair, 1)
+    let mut power_sum = simd.extract(power_pair, 0) + simd.extract(power_pair, 1)
+    for j in at + 4 * four .. at + n {
+        let side = x[960 + j]
+        cross_sum += x[j] * side
+        power_sum += side * side
+    }
+    let l = mid * mid + power_sum - 2.0 * mid * cross_sum
+    let r = mid * mid + power_sum + 2.0 * mid * cross_sum
     if float.lt(l, 0.0006) || float.lt(r, 0.0006) {
         scale(mut x, at, at + 960, n, turn)
         return
