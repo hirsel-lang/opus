@@ -186,10 +186,15 @@ fn emphasis(
 
 // Write n values times a gain to another place or back to their own.
 fn scale(mut x: Inline[f32, 4368], from: u64, to: u64, n: u64, gain: f32) noalloc {
-    let four = n / 4
-    let wide: Four = simd.splat(gain)
-    for k in 0u64 .. four {
-        inline.set_lanes(mut x, to + 4 * k, simd.mul(wide, inline.lanes(x, from + 4 * k)))
+    let eight = n / 8
+    let wide: Eight = simd.splat(gain)
+    for k in 0u64 .. eight {
+        inline.set_lanes(mut x, to + 8 * k, simd.mul(wide, inline.lanes(x, from + 8 * k)))
+    }
+    let four = 2 * eight + (n - 8 * eight) / 4
+    let narrow: Four = simd.splat(gain)
+    for k in eight * 2 .. four {
+        inline.set_lanes(mut x, to + 4 * k, simd.mul(narrow, inline.lanes(x, from + 4 * k)))
     }
     for j in 4 * four .. n {
         x[to + j] = x[from + j] * gain
@@ -197,10 +202,15 @@ fn scale(mut x: Inline[f32, 4368], from: u64, to: u64, n: u64, gain: f32) noallo
 }
 
 fn scale_in_place(mut x: Inline[f32, 4368], at: u64, n: u64, gain: f32) noalloc {
-    let four = n / 4
-    let wide: Four = simd.splat(gain)
-    for k in 0u64 .. four {
-        inline.set_lanes(mut x, at + 4 * k, simd.mul(wide, inline.lanes(x, at + 4 * k)))
+    let eight = n / 8
+    let wide: Eight = simd.splat(gain)
+    for k in 0u64 .. eight {
+        inline.set_lanes(mut x, at + 8 * k, simd.mul(wide, inline.lanes(x, at + 8 * k)))
+    }
+    let four = 2 * eight + (n - 8 * eight) / 4
+    let narrow: Four = simd.splat(gain)
+    for k in eight * 2 .. four {
+        inline.set_lanes(mut x, at + 4 * k, simd.mul(narrow, inline.lanes(x, at + 4 * k)))
     }
     for j in 4 * four .. n {
         x[at + j] = x[at + j] * gain
