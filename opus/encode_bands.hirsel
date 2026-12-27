@@ -182,11 +182,9 @@ fn rank_pulses(mut w: EncodeScratch, at: u64, n: u64) noalloc {
         row += ROW
         code += int.widen(PLACES[row + k])
         k += int.widen(w.y[j])
-        let below = if w.y[j] != 0 && float.lt(w.t.freq[at + j], 0.0) {
-            4294967295u32
-        } else {
-            0u32
-        }
+        let sign = float.to_bits32(w.t.freq[at + j]) >> 31
+        let nz = (w.y[j] | int.wrapping_neg(w.y[j])) >> 31
+        let below = int.wrapping_sub(0u32, sign & nz)
         code += int.widen(PLACES[row + k + 1] & below)
     }
     while j > 0 {
@@ -194,11 +192,9 @@ fn rank_pulses(mut w: EncodeScratch, at: u64, n: u64) noalloc {
         row += NARROW
         code += int.widen(PLACES[row + k])
         k += int.widen(w.y[j])
-        let below = if w.y[j] != 0 && float.lt(w.t.freq[at + j], 0.0) {
-            4294967295u32
-        } else {
-            0u32
-        }
+        let sign = float.to_bits32(w.t.freq[at + j]) >> 31
+        let nz = (w.y[j] | int.wrapping_neg(w.y[j])) >> 31
+        let below = int.wrapping_sub(0u32, sign & nz)
         code += int.widen(PLACES[row + k + 1] & below)
     }
     let least: u64 = int.widen(PLACES[row + k])
