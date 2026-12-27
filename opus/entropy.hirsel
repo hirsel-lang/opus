@@ -33,7 +33,6 @@ pkg opaque scoped type Decoder {
     window: u64,
     available: u64,
     previous: u64,
-    spare: u64,
     width: u64,
     value: u64,
     total_bits: u64,
@@ -42,53 +41,23 @@ pkg opaque scoped type Decoder {
 
 // RFC 6716 section 4.1 allows both readers to touch the same byte.
 // Each independently reads zeros beyond its end of the frame.
-fn refill(mut d: Decoder) noalloc {
-    if d.front + 4 <= d.end {
-        let packed: u32 = list.word_be(d.frame, d.front)
-        let b0: u64 = int.widen(packed >> 24)
-        let b1: u64 = int.widen((packed >> 16) & 255)
-        let b2: u64 = int.widen((packed >> 8) & 255)
-        let b3: u64 = int.widen(packed & 255)
-        let x0 = 255 - (((d.previous & 1) << 7) | (b0 >> 1))
-        let x1 = 255 - (((b0 & 1) << 7) | (b1 >> 1))
-        let x2 = 255 - (((b1 & 1) << 7) | (b2 >> 1))
-        let x3 = 255 - (((b2 & 1) << 7) | (b3 >> 1))
-        d.value = (d.value << 32) | (x0 << 24) | (x1 << 16) | (x2 << 8) | x3
-        d.previous = b3
-        d.front += 4
-        d.spare += 32
-        return
+fn forward(mut d: Decoder) -> u64 noalloc {
+    if d.front >= d.end {
+        return 0
     }
-    let mut word = 0u64
-    let mut count = 0u64
-    while count < 4 {
-        let next = if d.front < d.end {
-            let byte: u64 = int.widen(d.frame[d.front])
-            d.front += 1
-            byte
-        } else {
-            0u64
-        }
-        let symbol = ((d.previous & 1) << 7) | (next >> 1)
-        d.previous = next
-        word = (word << 8) | (255 - symbol)
-        count += 1
-    }
-    d.value = (d.value << 32) | word
-    d.spare += 32
+    let byte: u64 = int.widen(d.frame[d.front])
+    d.front += 1
+    byte
 }
 
 fn normalize(mut d: Decoder) noalloc {
-    let width: u32 = int.narrow(d.width - 1)
-    let zeros: u64 = int.widen(int.leading_zeros(width))
-    let nbytes = int.saturating_sub(zeros, 1) / 8
-    if nbytes > 0 {
-        if d.spare < nbytes * 8 {
-            refill(mut d)
-        }
-        d.width <<= nbytes * 8
-        d.spare -= nbytes * 8
-        d.total_bits += nbytes * 8
+    while d.width <= 8388608 {
+        let next = forward(mut d)
+        let symbol = ((d.previous & 1) << 7) | (next >> 1)
+        d.previous = next
+        d.width <<= 8
+        d.value = ((d.value << 8) | (255 - symbol)) & 2147483647
+        d.total_bits += 8
     }
 }
 
@@ -109,7 +78,6 @@ pkg fn start(frame: Bytes) -> Decoder in frame noalloc {
         window: 0,
         available: 0,
         previous: prefix & 255,
-        spare: 0,
         width: 2147483648,
         value: 2147483647 - (prefix >> 1),
         total_bits: 33,
@@ -142,11 +110,11 @@ pkg fn tell(d: Decoder) -> u64 noalloc {
 const CORRECTION: Inline[u64, 8] = [35733, 38967, 42495, 46340, 50535, 55109, 60097, 65535]
 
 pkg fn tell_frac(d: Decoder) -> u64 noalloc {
-    let bits = ilog(d.width)
-    fractional_bits(d.total_bits, d.width, bits)
+    fractional_bits(d.total_bits, d.width)
 }
 
-fn fractional_bits(total_bits: u64, width: u64, bits: u64) -> u64 noalloc {
+fn fractional_bits(total_bits: u64, width: u64) -> u64 noalloc {
+    let bits = ilog(width)
     let r = width >> (bits - 16)
     let bucket = (r >> 12) - 8
     let extra = if r > CORRECTION[bucket] {
@@ -160,7 +128,7 @@ fn fractional_bits(total_bits: u64, width: u64, bits: u64) -> u64 noalloc {
 // Models supply a positive total up to 65536, and update with the interval
 // containing this frequency. The first interval absorbs the division remainder.
 pkg fn frequency(d: Decoder, total: u64) -> u64 noalloc {
-    total - order.min(total, quotient(d.value >> d.spare, quotient(d.width, total)) + 1)
+    total - order.min(total, quotient(d.value, quotient(d.width, total)) + 1)
 }
 
 pkg fn update(mut d: Decoder, low: u64, high: u64, total: u64) noalloc {
@@ -170,7 +138,7 @@ pkg fn update(mut d: Decoder, low: u64, high: u64, total: u64) noalloc {
 // The same where the caller already knows the width of one count.
 fn consume(mut d: Decoder, unit: u64, low: u64, high: u64, total: u64) noalloc {
     let skip = unit * (total - high)
-    d.value -= skip << d.spare
+    d.value -= skip
     d.width = if low == 0 {
         d.width - skip
     } else {
@@ -181,11 +149,11 @@ fn consume(mut d: Decoder, unit: u64, low: u64, high: u64, total: u64) noalloc {
 
 pkg fn bit_logp(mut d: Decoder, logp: u64) -> bool noalloc {
     let split = d.width >> logp
-    let one = d.value < split << d.spare
+    let one = d.value < split
     if one {
         d.width = split
     } else {
-        d.value -= split << d.spare
+        d.value -= split
         d.width -= split
     }
     normalize(mut d)
@@ -198,8 +166,8 @@ pkg fn icdf(mut d: Decoder, table: Bytes, bits: u64) -> u64 noalloc {
     for i in 0u64 .. list.len(table) {
         let probability: u64 = int.widen(table[i])
         let lower = unit * probability
-        if d.value >= lower << d.spare {
-            d.value -= lower << d.spare
+        if d.value >= lower {
+            d.value -= lower
             d.width = upper - lower
             normalize(mut d)
             return i
@@ -218,8 +186,8 @@ pkg fn symbol(mut d: Decoder, models: Inline[u8, 1443], base: u64) -> u64 noallo
     loop {
         let probability: u64 = int.widen(models[i])
         let lower = unit * probability
-        if d.value >= lower << d.spare {
-            d.value -= lower << d.spare
+        if d.value >= lower {
+            d.value -= lower
             d.width = upper - lower
             normalize(mut d)
             return i - base
@@ -232,9 +200,9 @@ pkg fn symbol(mut d: Decoder, models: Inline[u8, 1443], base: u64) -> u64 noallo
 // Read one of two symbols, where probability of 256 goes to false.
 pkg fn choice(mut d: Decoder, probability: u64) -> bool noalloc {
     let lower = (d.width >> 8) * probability
-    let first = d.value >= lower << d.spare
+    let first = d.value >= lower
     if first {
-        d.value -= lower << d.spare
+        d.value -= lower
         d.width -= lower
     } else {
         d.width = lower
@@ -245,22 +213,12 @@ pkg fn choice(mut d: Decoder, probability: u64) -> bool noalloc {
 
 pkg fn raw(mut d: Decoder, bits: u64) -> u64 noalloc {
     while d.available < bits {
-        if d.back >= 4 {
-            d.back -= 4
-            let a: u64 = int.widen(d.frame[d.back])
-            let b: u64 = int.widen(d.frame[d.back + 1])
-            let c: u64 = int.widen(d.frame[d.back + 2])
-            let e: u64 = int.widen(d.frame[d.back + 3])
-            d.window |= (e | (c << 8) | (b << 16) | (a << 24)) << d.available
-            d.available += 32
-        } else {
-            if d.back != 0 {
-                d.back -= 1
-                let byte: u64 = int.widen(d.frame[d.back])
-                d.window |= byte << d.available
-            }
-            d.available += 8
+        if d.back != 0 {
+            d.back -= 1
+            let byte: u64 = int.widen(d.frame[d.back])
+            d.window |= byte << d.available
         }
+        d.available += 8
     }
     let value = d.window & ((1u64 << bits) - 1)
     d.window >>= bits
@@ -281,7 +239,7 @@ pkg fn uniform(mut d: Decoder, total: u64) -> u64 noalloc {
     let bits = int.saturating_sub(ilog(max_value), 8)
     let symbols = (max_value >> bits) + 1
     let unit = quotient(d.width, symbols)
-    let high = symbols - order.min(symbols, quotient(d.value >> d.spare, unit) + 1)
+    let high = symbols - order.min(symbols, quotient(d.value, unit) + 1)
     consume(mut d, unit, high, high + 1, symbols)
     let value = (high << bits) | raw(mut d, bits)
     if value > max_value {
