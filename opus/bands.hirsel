@@ -566,6 +566,65 @@ fn merge(mut x: Inline[f32, 4368], at: u64, n: u64, mid: f32, inverted: bool) no
     }
 }
 
+fn merge_wide(mut x: Inline[f32, 4368], at: u64, n: u64, mid: f32, inverted: bool) noalloc {
+    let turn = if inverted {
+        -1.0f32
+    } else {
+        1.0
+    }
+    let mut cross = 0.0f32
+    let mut power = 0.0f32
+    for j in at .. at + n {
+        let side = x[960 + j]
+        cross += x[j] * side
+        power += side * side
+    }
+    let l = mid * mid + power - 2.0 * mid * cross
+    let r = mid * mid + power + 2.0 * mid * cross
+    if float.lt(l, 0.0006) || float.lt(r, 0.0006) {
+        scale(mut x, at, at + 960, n, turn)
+        return
+    }
+    let lg = 1.0f32 / float.sqrt(l)
+    let rg = turn / float.sqrt(r)
+    let m: Four = simd.splat(mid)
+    let wl: Four = simd.splat(lg)
+    let wr: Four = simd.splat(rg)
+    if n >= 8 {
+        let eight = n / 8
+        let mw: Eight = simd.splat(mid)
+        let lw: Eight = simd.splat(lg)
+        let rw: Eight = simd.splat(rg)
+        for k in 0u64 .. eight {
+            let a = simd.mul(mw, inline.lanes(x, at + 8 * k))
+            let b: Eight = inline.lanes(x, at + 960 + 8 * k)
+            inline.set_lanes(mut x, at + 8 * k, simd.mul(simd.sub(a, b), lw))
+            inline.set_lanes(mut x, at + 960 + 8 * k, simd.mul(simd.add(a, b), rw))
+        }
+        let four = 2 * eight + (n - 8 * eight) / 4
+        for k in eight * 2 .. four {
+            let j = at + 4 * k
+            let a = simd.mul(m, inline.lanes(x, j))
+            let b: Four = inline.lanes(x, j + 960)
+            inline.set_lanes(mut x, j, simd.mul(simd.sub(a, b), wl))
+            inline.set_lanes(mut x, j + 960, simd.mul(simd.add(a, b), wr))
+        }
+        for j in at + 4 * four .. at + n {
+            let a = mid * x[j]
+            let b = x[j + 960]
+            x[j] = (a - b) * lg
+            x[j + 960] = (a + b) * rg
+        }
+    } else {
+        for j in at .. at + n {
+            let a = mid * x[j]
+            let b = x[j + 960]
+            x[j] = (a - b) * lg
+            x[j + 960] = (a + b) * rg
+        }
+    }
+}
+
 fn stereo_band(
     mut e: entropy.Decoder,
     mut s: Spectrum,
@@ -754,7 +813,7 @@ fn shapes(mut e: entropy.Decoder, mut s: Spectrum, f: Frame) noalloc {
     if f.channels == 2 {
         for i in joint .. f.end {
             if f.m * width(i) > 2 {
-                merge(mut s.x, f.m * EDGE[i], f.m * width(i), s.mids[i], s.inverted[i])
+                merge_wide(mut s.x, f.m * EDGE[i], f.m * width(i), s.mids[i], s.inverted[i])
             }
         }
     }
