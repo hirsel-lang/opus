@@ -46,6 +46,10 @@ fn quantize(mut w: EncodeScratch, at: u64, n: u64, count: u64) noalloc {
         w.size[j] = 0.0
         w.twice[j] = 1000000000000000000000000000000.0
     }
+    if blocks == 1 {
+        quantize_short(mut w, n, count)
+        return
+    }
     let mut dot = 0.0f32
     let mut norm = 0.0f32
     for p in 0u64 .. count {
@@ -55,9 +59,58 @@ fn quantize(mut w: EncodeScratch, at: u64, n: u64, count: u64) noalloc {
         }
         dot += w.size[best]
         norm += w.twice[best]
+        let b = best / 8 * 8
+        let more: Eight = inline.lanes(PULSE, 8 + b - best)
+        inline.set_lanes(mut w.twice, b, simd.add(more, inline.lanes(w.twice, b)))
+        w.y[best] += 1
+    }
+}
+
+// Read from 8 - j on, only lane j is set.
+const PULSE: Inline[
+    f32,
+    16,
+] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+// The same search over at most eight places, which one vector holds.
+fn quantize_short(mut w: EncodeScratch, n: u64, count: u64) noalloc {
+    let low: Four = inline.lanes(w.size, 0)
+    let high: Four = inline.lanes(w.size, 4)
+    let mut lows: Four = inline.lanes(w.twice, 0)
+    let mut highs: Four = inline.lanes(w.twice, 4)
+    let mut dot: Four = simd.splat(0.0)
+    let mut norm: Four = simd.splat(0.0)
+    for p in 0u64 .. count {
+        let a = simd.add(low, dot)
+        let b = simd.add(high, dot)
+        let first = simd.div(simd.mul(a, a), simd.add(lows, norm))
+        let second = simd.div(simd.mul(b, b), simd.add(highs, norm))
+        let near = below_all(simd.select(simd.lt(first, second), second, first))
+        let close = simd.bitmask(simd.lt(near, first)) | simd.bitmask(simd.lt(near, second)) << 4
+        let best = if close == 0 || close & (close - 1) != 0 {
+            first_best(w, n, simd.extract(dot, 0), simd.extract(norm, 0))
+        } else {
+            int.widen(int.trailing_zeros(close))
+        }
+        dot = simd.add(dot, simd.splat(w.size[best]))
+        norm = simd.add(norm, simd.splat(w.twice[best]))
+        lows = simd.add(lows, inline.lanes(PULSE, 8 - best))
+        highs = simd.add(highs, inline.lanes(PULSE, 12 - best))
         w.twice[best] += 2.0
         w.y[best] += 1
     }
+}
+
+// A little below the largest lane, or that lane itself when it is too small to compare safely,
+// so that no ratio passes.
+fn below_all(v: Four) -> Four noalloc {
+    let two: Four = simd.shuffle(v, v, [2, 3, 0, 1])
+    let twos = simd.select(simd.lt(v, two), two, v)
+    let one: Four = simd.shuffle(twos, twos, [1, 0, 3, 2])
+    let most = simd.select(simd.lt(twos, one), one, twos)
+    let near = simd.mul(most, simd.splat(0.999999))
+    let least: Four = simd.splat(0.00000000000000000001)
+    simd.select(simd.lt(near, least), most, near)
 }
 
 fn largest(v: Eight) -> f32 noalloc {
