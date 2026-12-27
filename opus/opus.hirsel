@@ -104,15 +104,20 @@ fn decode_parsed(
             },
         }
     }
-    let mut state = d
+    let prior = d
     let mut offset = 0u64
     for i in 0u64 .. work.layout.count {
         let end = at + work.layout.lengths[i]
-        decode_frame(mut state, mut work, list.slice(data, at, end), stride, offset, false)?
+        match decode_frame(mut d, mut work, list.slice(data, at, end), stride, offset, false) {
+            Ok(()) => {},
+            Error(err) => {
+                d = prior
+                return Error(err)
+            },
+        }
         at = end
         offset += stride * work.layout.samples_per_frame
     }
-    d = state
     Ok(())
 }
 
@@ -154,25 +159,22 @@ fn recover_parsed(
     samples: u64,
     stride: u64,
 ) -> Result[(), Error] noalloc {
-    let mut state = d
     let n = work.layout.samples_per_frame
     if samples < n || work.layout.mode == Celt || (d.ready && d.previous == Celt) {
-        missing(mut state, mut work, samples, stride, 0)
-    } else {
-        missing(mut state, mut work, samples - n, stride, 0)
-        let at = work.layout.payload
-        let end = at + work.layout.lengths[0]
-        decode_frame(
-            mut state,
-            mut work,
-            list.slice(data, at, end),
-            stride,
-            (samples - n) * stride,
-            true,
-        )?
+        missing(mut d, mut work, samples, stride, 0)
+        return Ok(())
     }
-    d = state
-    Ok(())
+    let prior = d
+    missing(mut d, mut work, samples - n, stride, 0)
+    let at = work.layout.payload
+    let frame = list.slice(data, at, at + work.layout.lengths[0])
+    match decode_frame(mut d, mut work, frame, stride, (samples - n) * stride, true) {
+        Ok(()) => Ok(()),
+        Error(err) => {
+            d = prior
+            Error(err)
+        },
+    }
 }
 
 pub const VOICE_MAX_PACKET_BYTES: u64 = 160
