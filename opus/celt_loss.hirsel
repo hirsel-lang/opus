@@ -31,9 +31,17 @@
 // Accumulate eight adjacent lags side by side, each in sample order.
 fn correlations(x: Inline[f32, 4368], start: u64, reference: u64, count: u64) -> Eight noalloc {
     let mut sums: Eight = simd.splat(0.0)
-    for j in 0u64 .. count {
-        let v: Eight = simd.splat(x[reference + j])
-        sums = simd.add(sums, simd.mul(inline.lanes(x, start + j), v))
+    let pairs = count / 2
+    for k in 0u64 .. pairs {
+        let j = 2 * k
+        let a: Eight = simd.splat(x[reference + j])
+        let b: Eight = simd.splat(x[reference + j + 1])
+        sums = simd.add(sums, simd.mul(inline.lanes(x, start + j), a))
+        sums = simd.add(sums, simd.mul(inline.lanes(x, start + j + 1), b))
+    }
+    if count % 2 != 0 {
+        let v: Eight = simd.splat(x[reference + count - 1])
+        sums = simd.add(sums, simd.mul(inline.lanes(x, start + count - 1), v))
     }
     sums
 }
