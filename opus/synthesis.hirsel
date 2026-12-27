@@ -162,24 +162,22 @@ fn emphasis_mono(
 ) noalloc {
     let left = HISTORY - n
     let wide: Four = simd.splat(SCALE)
-    let zero: Four = simd.splat(0.0)
-    let keep: Four = simd.splat(KEEP)
-    let twice: Four = simd.splat(KEEP * KEEP)
-    let fade: Four = simd.from([1.0, KEEP, KEEP * KEEP, KEEP * KEEP * KEEP])
+    let once: Four = simd.from([0.0, KEEP, KEEP, KEEP])
+    let twice: Four = simd.from([0.0, 0.0, KEEP * KEEP, KEEP * KEEP])
+    let fade: Four = simd.from([KEEP, KEEP * KEEP, KEEP * KEEP * KEEP, KEEP * KEEP * (KEEP * KEEP)])
     let mut last: Four = simd.splat(st.memory[0])
     for k in 0u64 .. n / 4 {
         let mut v: Four = inline.lanes(st.line, left + 4 * k)
-        v = simd.add(v, simd.mul(simd.shuffle(zero, v, [0, 4, 5, 6]), keep))
-        v = simd.add(v, simd.mul(simd.shuffle(zero, v, [0, 1, 4, 5]), twice))
-        v = simd.add(v, simd.mul(last, fade))
-        last = simd.mul(simd.shuffle(v, v, [3, 3, 3, 3]), keep)
-        v = simd.mul(v, wide)
+        v = simd.add(v, simd.mul(simd.shuffle(v, v, [0, 0, 1, 2]), once))
+        v = simd.add(v, simd.mul(simd.shuffle(v, v, [0, 1, 0, 1]), twice))
+        v = simd.add(simd.mul(v, wide), simd.mul(simd.shuffle(last, last, [3, 3, 3, 3]), fade))
+        last = v
         if accumulate {
             v = simd.add(v, inline.lanes(output, at + 4 * k))
         }
         inline.set_lanes(mut output, at + 4 * k, v)
     }
-    st.memory[0] = settled(simd.extract(last, 0))
+    st.memory[0] = settled(simd.extract(last, 3))
 }
 
 fn emphasis_stereo(
@@ -192,25 +190,22 @@ fn emphasis_stereo(
     let left = HISTORY - n
     let right = left + LINE
     let wide: Four = simd.splat(SCALE)
-    let zero: Four = simd.splat(0.0)
-    let keep: Four = simd.splat(KEEP)
-    let twice: Four = simd.splat(KEEP * KEEP)
-    let fade: Four = simd.from([1.0, KEEP, KEEP * KEEP, KEEP * KEEP * KEEP])
-    let mut last_l: Four = simd.splat(st.memory[0])
-    let mut last_r: Four = simd.splat(st.memory[1])
+    let once: Four = simd.from([0.0, KEEP, KEEP, KEEP])
+    let twice: Four = simd.from([0.0, 0.0, KEEP * KEEP, KEEP * KEEP])
+    let fade: Four = simd.from([KEEP, KEEP * KEEP, KEEP * KEEP * KEEP, KEEP * KEEP * (KEEP * KEEP)])
+    let mut l: Four = simd.splat(st.memory[0])
+    let mut r: Four = simd.splat(st.memory[1])
     for k in 0u64 .. n / 4 {
-        let mut l: Four = inline.lanes(st.line, left + 4 * k)
-        l = simd.add(l, simd.mul(simd.shuffle(zero, l, [0, 4, 5, 6]), keep))
-        l = simd.add(l, simd.mul(simd.shuffle(zero, l, [0, 1, 4, 5]), twice))
-        l = simd.add(l, simd.mul(last_l, fade))
-        last_l = simd.mul(simd.shuffle(l, l, [3, 3, 3, 3]), keep)
-        let mut r: Four = inline.lanes(st.line, right + 4 * k)
-        r = simd.add(r, simd.mul(simd.shuffle(zero, r, [0, 4, 5, 6]), keep))
-        r = simd.add(r, simd.mul(simd.shuffle(zero, r, [0, 1, 4, 5]), twice))
-        r = simd.add(r, simd.mul(last_r, fade))
-        last_r = simd.mul(simd.shuffle(r, r, [3, 3, 3, 3]), keep)
-        let mut v = simd.mul((simd.shuffle(l, r, [0, 4, 1, 5]) : Four), wide)
-        let mut w = simd.mul((simd.shuffle(l, r, [2, 6, 3, 7]) : Four), wide)
+        let mut a: Four = inline.lanes(st.line, left + 4 * k)
+        a = simd.add(a, simd.mul(simd.shuffle(a, a, [0, 0, 1, 2]), once))
+        a = simd.add(a, simd.mul(simd.shuffle(a, a, [0, 1, 0, 1]), twice))
+        l = simd.add(simd.mul(a, wide), simd.mul(simd.shuffle(l, l, [3, 3, 3, 3]), fade))
+        let mut b: Four = inline.lanes(st.line, right + 4 * k)
+        b = simd.add(b, simd.mul(simd.shuffle(b, b, [0, 0, 1, 2]), once))
+        b = simd.add(b, simd.mul(simd.shuffle(b, b, [0, 1, 0, 1]), twice))
+        r = simd.add(simd.mul(b, wide), simd.mul(simd.shuffle(r, r, [3, 3, 3, 3]), fade))
+        let mut v: Four = simd.shuffle(l, r, [0, 4, 1, 5])
+        let mut w: Four = simd.shuffle(l, r, [2, 6, 3, 7])
         if accumulate {
             v = simd.add(v, inline.lanes(output, at + 8 * k))
             w = simd.add(w, inline.lanes(output, at + 8 * k + 4))
@@ -218,8 +213,8 @@ fn emphasis_stereo(
         inline.set_lanes(mut output, at + 8 * k, v)
         inline.set_lanes(mut output, at + 8 * k + 4, w)
     }
-    st.memory[0] = settled(simd.extract(last_l, 0))
-    st.memory[1] = settled(simd.extract(last_r, 0))
+    st.memory[0] = settled(simd.extract(l, 3))
+    st.memory[1] = settled(simd.extract(r, 3))
 }
 
 fn emphasis(
@@ -254,30 +249,45 @@ fn scale(mut x: Inline[f32, 4368], from: u64, to: u64, n: u64, gain: f32) noallo
     }
 }
 
+// The last eight, or four, places are read first and written last, over what the loop left there.
 fn scale_in_place(mut x: Inline[f32, 4368], at: u64, n: u64, gain: f32) noalloc {
-    let eight = n / 8
-    let wide: Eight = simd.splat(gain)
-    for k in 0u64 .. eight {
-        inline.set_lanes(mut x, at + 8 * k, simd.mul(wide, inline.lanes(x, at + 8 * k)))
-    }
-    let four = 2 * eight + (n - 8 * eight) / 4
-    let narrow: Four = simd.splat(gain)
-    for k in eight * 2 .. four {
-        inline.set_lanes(mut x, at + 4 * k, simd.mul(narrow, inline.lanes(x, at + 4 * k)))
-    }
-    for j in 4 * four .. n {
-        x[at + j] = x[at + j] * gain
+    if n >= 8 {
+        let wide: Eight = simd.splat(gain)
+        let last = at + n - 8
+        let tail = simd.mul(wide, inline.lanes(x, last))
+        for k in 0u64 .. (n - 1) / 8 {
+            inline.set_lanes(mut x, at + 8 * k, simd.mul(wide, inline.lanes(x, at + 8 * k)))
+        }
+        inline.set_lanes(mut x, last, tail)
+    } else if n >= 4 {
+        let narrow: Four = simd.splat(gain)
+        let last = at + n - 4
+        let tail = simd.mul(narrow, inline.lanes(x, last))
+        inline.set_lanes(mut x, at, simd.mul(narrow, inline.lanes(x, at)))
+        inline.set_lanes(mut x, last, tail)
+    } else {
+        for j in at .. at + n {
+            x[j] = x[j] * gain
+        }
     }
 }
 
 fn clear(mut x: Inline[f32, 4368], from: u64, to: u64) noalloc {
-    let eight = (to - from) / 8
-    let zero: Eight = simd.splat(0.0)
-    for k in 0u64 .. eight {
-        inline.set_lanes(mut x, from + 8 * k, zero)
-    }
-    for j in from + 8 * eight .. to {
-        x[j] = 0.0
+    let n = to - from
+    if n >= 8 {
+        let zero: Eight = simd.splat(0.0)
+        inline.set_lanes(mut x, to - 8, zero)
+        for k in 0u64 .. (n - 1) / 8 {
+            inline.set_lanes(mut x, from + 8 * k, zero)
+        }
+    } else if n >= 4 {
+        let zero: Four = simd.splat(0.0)
+        inline.set_lanes(mut x, to - 4, zero)
+        inline.set_lanes(mut x, from, zero)
+    } else {
+        for j in from .. to {
+            x[j] = 0.0
+        }
     }
 }
 

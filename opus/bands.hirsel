@@ -62,6 +62,11 @@ fn resolution(n: u64, bits: i64, cap: i64, stereo: bool) -> u64 noalloc {
     ((q + 1) / 2) * 2
 }
 
+// The whole part of a square root. Below 2^23 the nearest f32 never reaches the next integer.
+fn root(x: u64) -> u64 noalloc {
+    result.unwrap_or(float.to_int(float.sqrt(real(x))), 0u64)
+}
+
 fn read_angle(mut e: entropy.Decoder, q: u64, n: u64, stereo: bool, time: bool) -> u64 noalloc {
     let half = q / 2 + 1
     if stereo && n > 2 {
@@ -80,16 +85,17 @@ fn read_angle(mut e: entropy.Decoder, q: u64, n: u64, stereo: bool, time: bool) 
     }
     let total = half * half
     let freq = entropy.frequency(e, total)
-    let mut low = 0u64
-    for x in 0u64 .. q + 1 {
-        let high = low + 1 + order.min(x, q - x)
-        if freq < high {
-            entropy.update(mut e, low, high, total)
-            return x
-        }
-        low = high
+    // Step x counts for x + 1 up to the middle, and the steps after it mirror those before.
+    if freq < half * (half + 1) / 2 {
+        let x = (root(8 * freq + 1) - 1) / 2
+        let low = x * (x + 1) / 2
+        entropy.update(mut e, low, low + x + 1, total)
+        return x
     }
-    0
+    let back = (root(8 * (total - freq) - 7) - 1) / 2
+    let high = total - back * (back + 1) / 2
+    entropy.update(mut e, high - back - 1, high, total)
+    q - back
 }
 
 type Split {
@@ -179,7 +185,7 @@ fn partition(
     let book = BOOK[index(lm + 1) * 21 + s.band]
     let base = PRICES[book]
     if lm < 0 || n <= 2 || bits <= top_price(base) + 12 {
-        let q = pulse_index(book, bits, s.left)
+        let q = pulse_index(book, base, bits, s.left)
         s.left -= cost(base, q)
         if q == 0 {
             return fill_band(mut s, at, n, low, blocks, fill, gain)
@@ -322,7 +328,7 @@ fn row_of(stride: u64, long: bool, i: u64) -> u64 noalloc {
     }
 }
 
-// Gather the interleaved values of each block into a row of its own.
+// Gather the interleaved values of each of 2, 4, 8 or 16 blocks into a row of its own.
 fn sort_blocks(
     mut x: Inline[f32, 4368],
     from: u64,
@@ -332,33 +338,45 @@ fn sort_blocks(
     long: bool,
 ) noalloc {
     let size = n / stride
-    let mut done = 0u64
-    if stride >= 4 {
-        done = size / 4 * 4
-        for q in 0u64 .. stride / 4 {
-            let r0 = to + size * row_of(stride, long, 4 * q)
-            let r1 = to + size * row_of(stride, long, 4 * q + 1)
-            let r2 = to + size * row_of(stride, long, 4 * q + 2)
-            let r3 = to + size * row_of(stride, long, 4 * q + 3)
-            for k in 0u64 .. size / 4 {
-                let b = from + 4 * k * stride + 4 * q
-                let t = turned(
-                    inline.lanes(x, b),
-                    inline.lanes(x, b + stride),
-                    inline.lanes(x, b + 2 * stride),
-                    inline.lanes(x, b + 3 * stride),
-                )
-                inline.set_lanes(mut x, r0 + 4 * k, t.a)
-                inline.set_lanes(mut x, r1 + 4 * k, t.b)
-                inline.set_lanes(mut x, r2 + 4 * k, t.c)
-                inline.set_lanes(mut x, r3 + 4 * k, t.d)
-            }
+    if stride == 2 {
+        let r0 = to + size * row_of(2, long, 0)
+        let r1 = to + size * row_of(2, long, 1)
+        for k in 0u64 .. size / 4 {
+            let a: Four = inline.lanes(x, from + 8 * k)
+            let b: Four = inline.lanes(x, from + 8 * k + 4)
+            inline.set_lanes(mut x, r0 + 4 * k, (simd.shuffle(a, b, [0, 2, 4, 6]) : Four))
+            inline.set_lanes(mut x, r1 + 4 * k, (simd.shuffle(a, b, [1, 3, 5, 7]) : Four))
         }
+        for j in size / 4 * 4 .. size {
+            x[r0 + j] = x[from + 2 * j]
+            x[r1 + j] = x[from + 2 * j + 1]
+        }
+        return
     }
-    for i in 0u64 .. stride {
-        let row = to + size * row_of(stride, long, i)
-        for j in done .. size {
-            x[row + j] = x[from + j * stride + i]
+    for q in 0u64 .. stride / 4 {
+        let r0 = to + size * row_of(stride, long, 4 * q)
+        let r1 = to + size * row_of(stride, long, 4 * q + 1)
+        let r2 = to + size * row_of(stride, long, 4 * q + 2)
+        let r3 = to + size * row_of(stride, long, 4 * q + 3)
+        for k in 0u64 .. size / 4 {
+            let b = from + 4 * k * stride + 4 * q
+            let t = turned(
+                inline.lanes(x, b),
+                inline.lanes(x, b + stride),
+                inline.lanes(x, b + 2 * stride),
+                inline.lanes(x, b + 3 * stride),
+            )
+            inline.set_lanes(mut x, r0 + 4 * k, t.a)
+            inline.set_lanes(mut x, r1 + 4 * k, t.b)
+            inline.set_lanes(mut x, r2 + 4 * k, t.c)
+            inline.set_lanes(mut x, r3 + 4 * k, t.d)
+        }
+        for j in size / 4 * 4 .. size {
+            let v: Four = inline.lanes(x, from + j * stride + 4 * q)
+            x[r0 + j] = simd.extract(v, 0)
+            x[r1 + j] = simd.extract(v, 1)
+            x[r2 + j] = simd.extract(v, 2)
+            x[r3 + j] = simd.extract(v, 3)
         }
     }
 }
@@ -373,33 +391,42 @@ fn mix_blocks(
     long: bool,
 ) noalloc {
     let size = n / stride
-    let mut done = 0u64
-    if stride >= 4 {
-        done = size / 4 * 4
-        for q in 0u64 .. stride / 4 {
-            let r0 = from + size * row_of(stride, long, 4 * q)
-            let r1 = from + size * row_of(stride, long, 4 * q + 1)
-            let r2 = from + size * row_of(stride, long, 4 * q + 2)
-            let r3 = from + size * row_of(stride, long, 4 * q + 3)
-            for k in 0u64 .. size / 4 {
-                let b = to + 4 * k * stride + 4 * q
-                let t = turned(
-                    inline.lanes(x, r0 + 4 * k),
-                    inline.lanes(x, r1 + 4 * k),
-                    inline.lanes(x, r2 + 4 * k),
-                    inline.lanes(x, r3 + 4 * k),
-                )
-                inline.set_lanes(mut x, b, t.a)
-                inline.set_lanes(mut x, b + stride, t.b)
-                inline.set_lanes(mut x, b + 2 * stride, t.c)
-                inline.set_lanes(mut x, b + 3 * stride, t.d)
-            }
+    if stride == 2 {
+        let r0 = from + size * row_of(2, long, 0)
+        let r1 = from + size * row_of(2, long, 1)
+        for k in 0u64 .. size / 4 {
+            let a: Four = inline.lanes(x, r0 + 4 * k)
+            let b: Four = inline.lanes(x, r1 + 4 * k)
+            inline.set_lanes(mut x, to + 8 * k, (simd.shuffle(a, b, [0, 4, 1, 5]) : Four))
+            inline.set_lanes(mut x, to + 8 * k + 4, (simd.shuffle(a, b, [2, 6, 3, 7]) : Four))
         }
+        for j in size / 4 * 4 .. size {
+            x[to + 2 * j] = x[r0 + j]
+            x[to + 2 * j + 1] = x[r1 + j]
+        }
+        return
     }
-    for i in 0u64 .. stride {
-        let row = from + size * row_of(stride, long, i)
-        for j in done .. size {
-            x[to + j * stride + i] = x[row + j]
+    for q in 0u64 .. stride / 4 {
+        let r0 = from + size * row_of(stride, long, 4 * q)
+        let r1 = from + size * row_of(stride, long, 4 * q + 1)
+        let r2 = from + size * row_of(stride, long, 4 * q + 2)
+        let r3 = from + size * row_of(stride, long, 4 * q + 3)
+        for k in 0u64 .. size / 4 {
+            let b = to + 4 * k * stride + 4 * q
+            let t = turned(
+                inline.lanes(x, r0 + 4 * k),
+                inline.lanes(x, r1 + 4 * k),
+                inline.lanes(x, r2 + 4 * k),
+                inline.lanes(x, r3 + 4 * k),
+            )
+            inline.set_lanes(mut x, b, t.a)
+            inline.set_lanes(mut x, b + stride, t.b)
+            inline.set_lanes(mut x, b + 2 * stride, t.c)
+            inline.set_lanes(mut x, b + 3 * stride, t.d)
+        }
+        for j in size / 4 * 4 .. size {
+            let v: Four = simd.from([x[r0 + j], x[r1 + j], x[r2 + j], x[r3 + j]])
+            inline.set_lanes(mut x, to + j * stride + 4 * q, v)
         }
     }
 }

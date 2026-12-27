@@ -426,8 +426,7 @@ fn nearest_steps() -> Inline[u8, 5934] noalloc {
     t
 }
 
-fn pulse_index(book: u64, bits: i64, left: i64) -> u64 noalloc {
-    let base = PRICES[book]
+fn pulse_index(book: u64, base: u64, bits: i64, left: i64) -> u64 noalloc {
     let known = index(order.max(0i64, order.min(bits, 257i64)))
     let mut q: u64 = int.widen(NEAREST[BITS * book + known])
     while q > 0 && price(base, q) > left {
