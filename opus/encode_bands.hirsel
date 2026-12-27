@@ -34,75 +34,145 @@
 // squared cosine with the input. The sign of a component never changes.
 // Compare ratios by cross multiplication to avoid a divide per candidate.
 fn quantize(mut w: EncodeScratch, at: u64, n: u64, count: u64) noalloc {
-    for j in 0u64 .. n {
-        w.y[j] = 0
+    let blocks = (n + 7) / 8
+    for b in 0u64 .. blocks {
+        let v: Eight = inline.lanes(w.t.freq, at + 8 * b)
+        inline.set_lanes(mut w.size, 8 * b, simd.abs(v))
+        inline.set_lanes(mut w.twice, 8 * b, (simd.splat(1.0) : Eight))
+        inline.set_lanes(mut w.y, 8 * b, (simd.splat(0) : Bits))
+    }
+    // Places past the end never win.
+    for j in n .. 8 * blocks {
+        w.size[j] = 0.0
+        w.twice[j] = 1000000000000000000000000000000.0
     }
     let mut dot = 0.0f32
     let mut norm = 0.0f32
     for p in 0u64 .. count {
-        let mut best = 0u64
-        let mut num = -1.0f32
-        let mut den = 1.0f32
-        for j in 0u64 .. n {
-            let xy = dot + float.abs(w.t.freq[at + j])
-            let yy = norm + real(2 * w.y[j] + 1)
-            if float.lt(num * yy, xy * xy * den) {
-                best = j
-                num = xy * xy
-                den = yy
-            }
+        let best = match clear_best(mut w, blocks, dot, norm) {
+            Some(j) => j,
+            None => first_best(w, n, dot, norm),
         }
-        dot += float.abs(w.t.freq[at + best])
-        norm = den
+        dot += w.size[best]
+        norm += w.twice[best]
+        w.twice[best] += 2.0
         w.y[best] += 1
     }
 }
 
-// Build the same U(n,k) row used by pulses() in reverse dimension
-// order. Rank the suffix first and add the sign and magnitude offsets
-// of the next component. Only one 130-entry row is live.
-fn rank_pulses(mut w: EncodeScratch, at: u64, n: u64, count: u64) noalloc {
-    for i in 1u64 .. count + 2 {
-        w.row[i] = 1
+fn largest(v: Eight) -> f32 noalloc {
+    let four: Eight = simd.shuffle(v, v, [4, 5, 6, 7, 4, 5, 6, 7])
+    let fours = simd.select(simd.lt(v, four), four, v)
+    let two: Eight = simd.shuffle(fours, fours, [2, 3, 2, 3, 2, 3, 2, 3])
+    let twos = simd.select(simd.lt(fours, two), two, fours)
+    let one: Eight = simd.shuffle(twos, twos, [1, 1, 1, 1, 1, 1, 1, 1])
+    simd.extract(simd.select(simd.lt(twos, one), one, twos), 0)
+}
+
+// The best place when its ratio stands clear of all others by more than the rounding of the
+// products in first_best, which then ends at the same place.
+fn clear_best(mut w: EncodeScratch, blocks: u64, dot: f32, norm: f32) -> Option[u64] noalloc {
+    let dots: Eight = simd.splat(dot)
+    let norms: Eight = simd.splat(norm)
+    let mut top: Eight = simd.splat(0.0)
+    for b in 0u64 .. blocks {
+        let xy = simd.add(dots, inline.lanes(w.size, 8 * b))
+        let yy = simd.add(norms, inline.lanes(w.twice, 8 * b))
+        let ratio = simd.div(simd.mul(xy, xy), yy)
+        inline.set_lanes(mut w.ratio, 8 * b, ratio)
+        top = simd.select(simd.lt(top, ratio), ratio, top)
     }
+    let most = largest(top)
+    if float.lt(most, 0.00000000000000000001) {
+        return None
+    }
+    let near: Eight = simd.splat(most * 0.999999)
+    let mut best = NONE
+    for b in 0u64 .. blocks {
+        let close = simd.bitmask(simd.lt(near, inline.lanes(w.ratio, 8 * b)))
+        if close != 0 {
+            if best != NONE || close & (close - 1) != 0 {
+                return None
+            }
+            best = 8 * b + int.widen(int.trailing_zeros(close))
+        }
+    }
+    Some(best)
+}
+
+// The first place to win stays the best until a later one beats it.
+fn first_best(w: EncodeScratch, n: u64, dot: f32, norm: f32) -> u64 noalloc {
+    let mut best = 0u64
+    let mut num = -1.0f32
+    let mut den = 1.0f32
+    for j in 0u64 .. n {
+        let xy = dot + w.size[j]
+        let yy = norm + w.twice[j]
+        if float.lt(num * yy, xy * xy * den) {
+            best = j
+            num = xy * xy
+            den = yy
+        }
+    }
+    best
+}
+
+// Rank the suffix first and add the sign and magnitude offsets of the next
+// component, the reverse of pulses().
+fn rank_pulses(mut w: EncodeScratch, at: u64, n: u64) noalloc {
+    let zero: Eight = simd.splat(0.0)
+    let none: Bits = simd.splat(0)
+    for b in 0u64 .. (n + 7) / 8 {
+        let y: Bits = inline.lanes(w.y, 8 * b)
+        let below = simd.lt(inline.lanes(w.t.freq, at + 8 * b), zero)
+        inline.set_lanes(mut w.below, 8 * b, below & ~simd.eq(y, none))
+    }
+    let mut row = 0u64
     let mut k = 0u64
     let mut code = 0u64
-    for d in 0u64 .. n {
-        let j = n - 1 - d
-        if d > 0 {
-            let mut previous = 1u64
-            for i in 2u64 .. count + 2 {
-                let old = w.row[i]
-                w.row[i] += previous + w.row[i - 1]
-                previous = old
-            }
+    let mut j = n
+    while j > 0 {
+        j -= 1
+        row += if n - j <= 15 {
+            ROW
+        } else {
+            NARROW
         }
-        code += w.row[k]
-        k += w.y[j]
-        if w.y[j] != 0 && float.lt(w.t.freq[at + j], 0.0) {
-            code += w.row[k + 1]
-        }
+        code += int.widen(PLACES[row + k])
+        k += int.widen(w.y[j])
+        code += int.widen(PLACES[row + k + 1] & w.below[j])
     }
-    entropy.put_uniform(mut w.writer, code, w.row[k] + w.row[k + 1])
+    let least: u64 = int.widen(PLACES[row + k])
+    let above: u64 = int.widen(PLACES[row + k + 1])
+    entropy.put_uniform(mut w.writer, code, least + above)
 }
 
 fn put_angle(mut w: EncodeScratch, at: u64, half: u64, q: u64) -> u64 noalloc {
     if q == 1 {
         return 0
     }
-    let a = magnitude(w.t.freq, at, half)
-    let b = magnitude(w.t.freq, at + half, half)
+    let mut low_power = 0.0f32
+    let mut high_power = 0.0f32
+    for j in at .. at + half {
+        let low = w.t.freq[j]
+        let high = w.t.freq[j + half]
+        low_power += low * low
+        high_power += high * high
+    }
+    let a = float.sqrt(low_power)
+    let b = float.sqrt(high_power)
     let theta = if float.eq(a + b, 0.0) {
         0.7853981634f32
     } else {
         std.float.atan2_f32(b, a)
     }
     let x = order.min(q, index(nearest(theta * real(q) * 0.63661977237)))
-    let mut low = 0u64
-    for i in 0u64 .. x {
-        low += 1 + order.min(i, q - i)
-    }
     let total = (q / 2 + 1) * (q / 2 + 1)
+    let low = if 2 * x <= q {
+        x * (x + 1) / 2
+    } else {
+        total - (q + 1 - x) * (q + 2 - x) / 2
+    }
     entropy.interval(mut w.writer, low, low + 1 + order.min(x, q - x), total)
     x * 16384 / q
 }
@@ -119,7 +189,7 @@ fn encode_partition(mut w: EncodeScratch, band: u64, at: u64, n: u64, bits: i64,
                 (8 + q % 8) << (q / 8 - 1)
             }
             quantize(mut w, at, n, count)
-            rank_pulses(mut w, at, n, count)
+            rank_pulses(mut w, at, n)
         }
         return
     }
@@ -175,8 +245,9 @@ fn encode_shapes(mut w: EncodeScratch, f: Frame) noalloc {
         let n = 8 * width(i)
         encode_partition(mut w, i, at, n, bits / signed(f.channels), 3)
         if f.dual {
-            for j in at .. at + n {
-                w.t.freq[j] = w.right[j]
+            for b in 0u64 .. width(i) {
+                let v: Eight = inline.lanes(w.right, at + 8 * b)
+                inline.set_lanes(mut w.t.freq, at + 8 * b, v)
             }
             encode_partition(mut w, i, at, n, bits / 2, 3)
         }

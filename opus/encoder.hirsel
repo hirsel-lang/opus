@@ -49,8 +49,11 @@ pub opaque type EncodeScratch {
     samples: Inline[f32, 1080],
     right: Inline[f32, 960],
     error: Inline[f32, 42],
-    y: Inline[u64, 176],
-    row: Inline[u64, 130],
+    size: Inline[f32, 176],
+    twice: Inline[f32, 176],
+    ratio: Inline[f32, 176],
+    y: Inline[u32, 176],
+    below: Inline[u32, 176],
     left: i64,
     writer: entropy.Writer
 }
@@ -77,8 +80,11 @@ pub fn encode_scratch() -> EncodeScratch noalloc {
         samples: [0.0; 1080],
         right: [0.0; 960],
         error: [0.0; 42],
+        size: [0.0; 176],
+        twice: [0.0; 176],
+        ratio: [0.0; 176],
         y: [0; 176],
-        row: [0; 130],
+        below: [0; 176],
         left: 0,
         writer: entropy.writer(),
     )
@@ -92,18 +98,30 @@ pub fn encoder_range(state: Encoder) -> u64 noalloc {
 // The conjugated FFT reuses the 480-point decoder butterflies. The
 // window covers 120 previous samples and 960 from the current input.
 fn analyze(mut t: Transform, x: Inline[f32, 1080]) noalloc {
-    let mut line: Inline[f32, 960] = [0.0; 960]
-    for i in 0u64 .. 60 {
-        line[59 - i] = WINDOW[119 - i] * x[119 - i] - WINDOW[i] * x[i]
-        line[900 + i] = WINDOW[119 - i] * x[960 + i] + WINDOW[i] * x[1079 - i]
+    for k in 0u64 .. 15 {
+        let i = 4 * k
+        let up: Four = inline.lanes(WINDOW, i)
+        let down: Four = inline.lanes(FALL, i)
+        let a: Four = inline.lanes(x, i)
+        let b = backwards(inline.lanes(x, 116 - i))
+        let early = simd.sub(simd.mul(down, b), simd.mul(up, a))
+        inline.set_lanes(mut t.freq, 56 - i, backwards(early))
+        let c: Four = inline.lanes(x, 960 + i)
+        let d = backwards(inline.lanes(x, 1076 - i))
+        inline.set_lanes(mut t.freq, 900 + i, simd.add(simd.mul(down, c), simd.mul(up, d)))
     }
-    for i in 60u64 .. 900 {
-        line[i] = x[i + 60]
+    for k in 0u64 .. 105 {
+        let v: Eight = inline.lanes(x, 120 + 8 * k)
+        inline.set_lanes(mut t.freq, 60 + 8 * k, v)
     }
     for k in 0u64 .. 120 {
         let i = 4 * k
-        let a = evens(line, 2 * i)
-        let b = odds_back(line, 952 - 2 * i)
+        let a0: Four = inline.lanes(t.freq, 2 * i)
+        let a1: Four = inline.lanes(t.freq, 2 * i + 4)
+        let b0: Four = inline.lanes(t.freq, 952 - 2 * i)
+        let b1: Four = inline.lanes(t.freq, 956 - 2 * i)
+        let a: Four = simd.shuffle(a0, a1, [0, 2, 4, 6])
+        let b: Four = simd.shuffle(b0, b1, [7, 5, 3, 1])
         let c: Four = inline.lanes(PHASE.c, i)
         let w: Four = inline.lanes(PHASE.s, i)
         inline.set_lanes(mut t.re, i, simd.sub(simd.mul(w, a), simd.mul(c, b)))
@@ -131,6 +149,10 @@ fn analyze(mut t: Transform, x: Inline[f32, 1080]) noalloc {
     }
 }
 
+fn backwards(v: Four) -> Four noalloc {
+    simd.shuffle(v, v, [3, 2, 1, 0])
+}
+
 fn magnitude(freq: Inline[f32, 960], at: u64, n: u64) -> f32 noalloc {
     let mut power = 0.0f32
     for j in at .. at + n {
@@ -140,7 +162,13 @@ fn magnitude(freq: Inline[f32, 960], at: u64, n: u64) -> f32 noalloc {
 }
 
 fn nearest(v: f32) -> i64 noalloc {
-    result.unwrap(float.to_int(float.round(float.widen(v))))
+    let whole: i64 = result.unwrap(float.to_int(v))
+    let rest = v - float.from_int(whole)
+    if float.lt(rest, 0.5) {
+        whole - signed(flag(!float.lt(-0.5, rest)))
+    } else {
+        whole + 1
+    }
 }
 
 // Invert the triangular tails of the decoder's signed Laplace model.
@@ -167,8 +195,19 @@ fn put_energy(mut w: entropy.Writer, value: i64, zero: u64, decay: u64) -> i64 n
     x
 }
 
+type Bits = Simd[u32, 8]
+
 fn whole(x: i32) -> f32 noalloc {
     float.from_int(x)
+}
+
+// A band with no room for another step scores too low to be chosen.
+fn open_score(f: Frame, step: i32, score: f32, i: u64) -> f32 noalloc {
+    if f.bits[i] + f.boost[i] + step <= f.cap[i] {
+        score
+    } else {
+        -8.0
+    }
 }
 
 fn choose_boosts(mut writer: entropy.Writer, mut f: Frame, mut score: Inline[f32, 21]) noalloc {
@@ -176,24 +215,25 @@ fn choose_boosts(mut writer: entropy.Writer, mut f: Frame, mut score: Inline[f32
     for i in 0u64 .. 21 {
         steps[i] = boost_step(f, i)
     }
+    let mut less: Inline[f32, 17] = [0.0; 17]
     for i in 0u64 .. 17 {
-        score[i] -= whole(f.bits[i]) / real(64 * width(i) * f.channels)
+        let size = real(64 * width(i) * f.channels)
+        less[i] = whole(steps[i]) / size
+        score[i] = open_score(f, steps[i], score[i] - whole(f.bits[i]) / size, i)
     }
     for pass in 0u64 .. 20 * f.channels {
-        let mut best = 17u64
-        let mut level = -8.0f32
-        for i in 0u64 .. 17 {
-            if f.bits[i] + f.boost[i] + steps[i] <= f.cap[i] && float.lt(level, score[i]) {
-                best = i
-                level = score[i]
-            }
-        }
-        if best == 17 {
+        let a: Eight = inline.lanes(score, 0)
+        let b: Eight = inline.lanes(score, 8)
+        let level = std.float.max_f32(score[16], largest(simd.select(simd.lt(a, b), b, a)))
+        if !float.lt(-8.0, level) {
             break
         }
+        let top: Eight = simd.splat(level)
+        let found = simd.bitmask(simd.eq(a, top)) | (simd.bitmask(simd.eq(b, top)) << 8) | 65536
+        let best: u64 = int.widen(int.trailing_zeros(found))
         let step = steps[best]
         f.boost[best] += step
-        score[best] -= whole(step) / real(64 * width(best) * f.channels)
+        score[best] = open_score(f, step, score[best] - less[best], best)
     }
     let mut logp = 6u64
     for i in 0u64 .. 21 {
@@ -209,6 +249,18 @@ fn choose_boosts(mut writer: entropy.Writer, mut f: Frame, mut score: Inline[f32
             logp = order.max(2u64, logp - 1)
         }
     }
+}
+
+const SPREAD: Inline[f32, 21] = spread()
+
+fn spread() -> Inline[f32, 21] noalloc {
+    let mut t: Inline[f32, 21] = [0.0; 21]
+    for i in 0u64 .. 21 {
+        let angle = real(EDGE[i] + EDGE[i + 1]) * 0.01308996939
+        let inverse = 1.7225f32 - 1.7 * std.float.cos_f32(angle)
+        t[i] = 0.5 * std.float.log2_f32(real(8 * width(i)) * inverse)
+    }
+    t
 }
 
 // Use long blocks and intra energy prediction. Disable the pitch filter,
@@ -242,9 +294,7 @@ fn encode_header(mut w: EncodeScratch, mut f: Frame) noalloc {
             w.error[c * 21 + i] = delta - q
             prev[c] = prev[c] + q - (4915.0f32 / 32768.0) * q
         }
-        let angle = real(EDGE[i] + EDGE[i + 1]) * 0.01308996939
-        let inverse = 1.7225f32 - 1.7 * std.float.cos_f32(angle)
-        priority[i] = peak - 0.5 * std.float.log2_f32(real(8 * width(i)) * inverse)
+        priority[i] = peak - SPREAD[i]
     }
     entropy.put_bit(mut w.writer, false, 4)
     for i in 1u64 .. 21 {
@@ -313,8 +363,8 @@ pub fn encode(
     encode_frame(
         mut state,
         mut work,
-        scoped fn(i: u64) -> f32 noalloc {
-            pcm[i]
+        scoped fn(i: u64) -> Eight noalloc {
+            list.lanes(pcm, i)
         },
         false,
         mut packet,
@@ -335,9 +385,9 @@ pub fn encode_voice(
     encode_frame(
         mut state,
         mut work,
-        scoped fn(i: u64) -> f32 noalloc {
-            let bits: u32 = list.word_le(pcm, i * 4)
-            float.from_bits32(bits)
+        scoped fn(i: u64) -> Eight noalloc {
+            let v: Simd[u8, 32] = list.lanes(pcm, 4 * i)
+            simd.from_bits((simd.cast(v) : Bits))
         },
         true,
         mut packet,
@@ -351,14 +401,14 @@ const DTX_REFRESH: u64 = 20
 fn encode_frame(
     mut state: Encoder,
     mut work: EncodeScratch,
-    sample: scoped fn(u64) -> f32 noalloc,
+    eight: scoped fn(u64) -> Eight noalloc,
     dtx: bool,
     mut packet: Bytes,
 ) -> Result[u64, EncodeError] noalloc {
     if list.len(packet) < ENCODE_BYTES {
         return Error(PacketCapacity)
     }
-    let (previous, silent) = prepare_channel(state, mut work, sample, dtx)?
+    let (previous, silent) = prepare_channel(state, mut work, eight, dtx)?
     if silent && state.silent_frames >= DTX_LEAD && state.silent_frames < DTX_LEAD + DTX_REFRESH {
         packet[0] = 248
         state.silent_frames += 1
@@ -391,27 +441,39 @@ fn encode_frame(
 fn prepare_channel(
     state: Encoder,
     mut work: EncodeScratch,
-    sample: scoped fn(u64) -> f32 noalloc,
+    eight: scoped fn(u64) -> Eight noalloc,
     dtx: bool,
 ) -> Result[(f32, bool), EncodeError] noalloc {
-    for i in 0u64 .. 120 {
-        work.samples[i] = state.overlap[i]
-    }
-    let mut previous = state.previous
-    let mut silent = dtx
-    for i in 0u64 .. 960 {
-        let v = sample(i)
+    let scale: Eight = simd.splat(32768.0)
+    let one: Bits = simd.splat(float.to_bits32(1.0f32))
+    let mut loud: Bits = simd.splat(0)
+    let mut some: Bits = simd.splat(0)
+    for k in 0u64 .. 120 {
+        let v = eight(8 * k)
         // Removing the sign bit orders absolute values, including infinities and NaNs.
-        let amplitude = float.to_bits32(v) & 2147483647
-        if amplitude > float.to_bits32(1.0f32) {
-            return Error(InvalidSample)
-        }
-        silent = silent && amplitude == 0
-        let x = v * 32768.0
-        work.samples[120 + i] = x - 0.850006103515625 * previous
-        previous = x
+        let bits: Bits = simd.to_bits(v)
+        let amplitude = (bits << 1) >> 1
+        some |= amplitude
+        loud |= simd.lt(one, amplitude)
+        inline.set_lanes(mut work.samples, 120 + 8 * k, simd.mul(v, scale))
     }
-    Ok((previous, silent))
+    if simd.any(loud) {
+        return Error(InvalidSample)
+    }
+    let previous = work.samples[1079]
+    work.samples[119] = state.previous
+    let decay: Eight = simd.splat(0.850006103515625)
+    for k in 0u64 .. 120 {
+        let at = 1072 - 8 * k
+        let x: Eight = inline.lanes(work.samples, at)
+        let before: Eight = inline.lanes(work.samples, at - 1)
+        inline.set_lanes(mut work.samples, at, simd.sub(x, simd.mul(decay, before)))
+    }
+    for k in 0u64 .. 15 {
+        let v: Eight = inline.lanes(state.overlap, 8 * k)
+        inline.set_lanes(mut work.samples, 8 * k, v)
+    }
+    Ok((previous, dtx && !simd.any(some)))
 }
 
 fn encode_spectrum(mut work: EncodeScratch, channels: Channels, packet_size: u64) noalloc {
@@ -423,8 +485,9 @@ fn encode_spectrum(mut work: EncodeScratch, channels: Channels, packet_size: u64
 
 fn save_channel(mut state: Encoder, work: EncodeScratch, previous: f32) noalloc {
     state.previous = previous
-    for i in 0u64 .. 120 {
-        state.overlap[i] = work.samples[960 + i]
+    for k in 0u64 .. 15 {
+        let v: Eight = inline.lanes(work.samples, 960 + 8 * k)
+        inline.set_lanes(mut state.overlap, 8 * k, v)
     }
 }
 
@@ -489,9 +552,16 @@ pub fn encode_f32(
         ) = prepare_channel(
             state.channel[c],
             mut work,
-            scoped fn(i: u64) -> f32 noalloc {
-                let bits: u32 = list.word_le(pcm, i * 8 + c * 4)
-                float.from_bits32(bits)
+            scoped fn(i: u64) -> Eight noalloc {
+                let low: Simd[u8, 32] = list.lanes(pcm, 8 * i)
+                let high: Simd[u8, 32] = list.lanes(pcm, 8 * i + 32)
+                let a: Eight = simd.from_bits((simd.cast(low) : Bits))
+                let b: Eight = simd.from_bits((simd.cast(high) : Bits))
+                if c == 0 {
+                    simd.shuffle(a, b, [0, 2, 4, 6, 8, 10, 12, 14])
+                } else {
+                    simd.shuffle(a, b, [1, 3, 5, 7, 9, 11, 13, 15])
+                }
             },
             false,
         )?
