@@ -54,7 +54,12 @@ fn resolution(n: u64, bits: i64, cap: i64, stereo: bool) -> u64 noalloc {
         } else {
             4i64
         }
-    let qb = order.min(64i64, order.min(bits - cap - 32, (bits + den * offset) / den))
+    let share = bits + den * offset
+    if share < 0 {
+        return 1
+    }
+    let each = signed(entropy.quotient(index(share), index(den)))
+    let qb = order.min(64i64, order.min(bits - cap - 32, each))
     if qb < 4 {
         return 1
     }
@@ -71,30 +76,32 @@ fn read_angle(mut e: entropy.Decoder, q: u64, n: u64, stereo: bool, time: bool) 
     let half = q / 2 + 1
     if stereo && n > 2 {
         let total = 4 * half - 1
-        let freq = entropy.frequency(e, total)
+        let unit = entropy.one_of(e, total)
+        let freq = entropy.frequency(e, unit, total)
         if freq < 3 * half {
             let x = freq / 3
-            entropy.update(mut e, 3 * x, 3 * x + 3, total)
+            entropy.update(mut e, unit, 3 * x, 3 * x + 3, total)
             return x
         }
-        entropy.update(mut e, freq, freq + 1, total)
+        entropy.update(mut e, unit, freq, freq + 1, total)
         return freq - 2 * half
     }
     if stereo || time {
         return entropy.uniform(mut e, q + 1)
     }
     let total = half * half
-    let freq = entropy.frequency(e, total)
+    let unit = entropy.one_of(e, total)
+    let freq = entropy.frequency(e, unit, total)
     // Step x counts for x + 1 up to the middle, and the steps after it mirror those before.
     if freq < half * (half + 1) / 2 {
         let x = (root(8 * freq + 1) - 1) / 2
         let low = x * (x + 1) / 2
-        entropy.update(mut e, low, low + x + 1, total)
+        entropy.update(mut e, unit, low, low + x + 1, total)
         return x
     }
     let back = (root(8 * (total - freq) - 7) - 1) / 2
     let high = total - back * (back + 1) / 2
-    entropy.update(mut e, high - back - 1, high, total)
+    entropy.update(mut e, unit, high - back - 1, high, total)
     q - back
 }
 
@@ -128,7 +135,7 @@ fn split(
     let mut a = 0u64
     let mut invert = false
     if q != 1 {
-        a = read_angle(mut e, q, n, stereo, time) * 16384 / q
+        a = entropy.quotient(read_angle(mut e, q, n, stereo, time) * 16384, q)
     } else if stereo && bits > 16 && s.left > 16 {
         invert = entropy.bit_logp(mut e, 2) && !s.mono
     }
@@ -205,7 +212,7 @@ fn partition(
         fill
     }
     let t = split(mut e, mut s, half, bits, b, lm - 1, false, blocks > 1, mask)
-    let mut mid = order.max(0i64, order.min(t.bits, (t.bits - t.delta) / 2))
+    let mut mid = order.max(0i64, order.min(t.bits, (t.bits - t.delta) >> 1))
     let mut side = t.bits - mid
     let left = s.left
     let mut x = 0u64
@@ -248,13 +255,19 @@ fn partition(
     x | (y << (blocks / 2))
 }
 
+// An even share for a power of two.
+fn part(n: u64, power: u64) -> u64 noalloc {
+    let bits: u64 = int.widen(int.trailing_zeros(power))
+    n >> bits
+}
+
 const HALF_ROOT: f32 = 0.7071067811865476
 
 // Replace each pair of values one stride apart by its scaled sum and difference.
 fn haar(mut x: Inline[f32, 4368], at: u64, n: u64, stride: u64) noalloc {
     let gain: Four = simd.splat(HALF_ROOT)
     if stride >= 4 {
-        for pair in 0u64 .. n / (2 * stride) {
+        for pair in 0u64 .. part(n, 2 * stride) {
             let low = at + 2 * stride * pair
             for k in 0u64 .. stride / 4 {
                 let a: Four = inline.lanes(x, low + 4 * k)
@@ -289,13 +302,15 @@ fn haar(mut x: Inline[f32, 4368], at: u64, n: u64, stride: u64) noalloc {
             inline.set_lanes(mut x, at + 8 * k + 4, simd.shuffle(sum, diff, [2, 3, 6, 7]))
         }
     }
-    for pair in 4 * eight / stride .. n / (2 * stride) {
-        for j in at + 2 * stride * pair .. at + 2 * stride * pair + stride {
+    let mut low = 8 * eight
+    while low + 2 * stride <= n {
+        for j in at + low .. at + low + stride {
             let a = x[j]
             let b = x[j + stride]
             x[j] = (a + b) * HALF_ROOT
             x[j + stride] = (a - b) * HALF_ROOT
         }
+        low += 2 * stride
     }
 }
 
@@ -337,7 +352,7 @@ fn sort_blocks(
     stride: u64,
     long: bool,
 ) noalloc {
-    let size = n / stride
+    let size = part(n, stride)
     if stride == 2 {
         let r0 = to + size * row_of(2, long, 0)
         let r1 = to + size * row_of(2, long, 1)
@@ -390,7 +405,7 @@ fn mix_blocks(
     stride: u64,
     long: bool,
 ) noalloc {
-    let size = n / stride
+    let size = part(n, stride)
     if stride == 2 {
         let r0 = from + size * row_of(2, long, 0)
         let r1 = from + size * row_of(2, long, 1)
@@ -482,7 +497,7 @@ fn gather(mut s: Spectrum) noalloc {
     }
     let mut b = s.blocks >> recombine
     let mut divide = 0u64
-    while (n / b) % 2 == 0 && signed(divide) < -s.tf {
+    while n & b == 0 && signed(divide) < -s.tf {
         haar(mut s.x, LOW, n, b)
         b *= 2
         divide += 1
@@ -518,7 +533,7 @@ fn band(
     }
     let mut b = blocks >> recombine
     let mut divide = 0u64
-    while (n / b) % 2 == 0 && signed(divide) < -s.tf {
+    while n & b == 0 && signed(divide) < -s.tf {
         mask |= mask << b
         b *= 2
         divide += 1
@@ -655,7 +670,7 @@ fn stereo_band(
             s.x[j + 960] = l + r
         }
     } else {
-        let mut mid = order.max(0i64, order.min(t.bits, (t.bits - t.delta) / 2))
+        let mut mid = order.max(0i64, order.min(t.bits, (t.bits - t.delta) >> 1))
         let mut side = t.bits - mid
         let left = s.left
         if mid >= side {

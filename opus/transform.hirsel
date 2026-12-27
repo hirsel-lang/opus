@@ -432,14 +432,6 @@ fn fft(mut t: Transform, s: u64) noalloc {
     join(mut t.re, mut t.im, t.zr, t.zi, s)
 }
 
-fn evens(x: Inline[f32, 960], at: u64) -> Four noalloc {
-    simd.shuffle(inline.lanes(x, at), inline.lanes(x, at + 4), [0, 2, 4, 6])
-}
-
-fn odds_back(x: Inline[f32, 960], at: u64) -> Four noalloc {
-    simd.shuffle(inline.lanes(x, at), inline.lanes(x, at + 4), [7, 5, 3, 1])
-}
-
 fn turn_in(mut t: Transform, s: u64) noalloc {
     let n = 960u64 >> s
     let turns = phase_at(s)
@@ -447,8 +439,14 @@ fn turn_in(mut t: Transform, s: u64) noalloc {
         let i = 4 * k
         let c: Four = inline.lanes(PHASE.c, turns + i)
         let w: Four = inline.lanes(PHASE.s, turns + i)
-        let a = evens(t.freq, 2 * i)
-        let b = odds_back(t.freq, n - 8 - 2 * i)
+        let up = 2 * i
+        let down = n - 8 - 2 * i
+        let a0: Four = inline.lanes(t.freq, up)
+        let a1: Four = inline.lanes(t.freq, up + 4)
+        let b0: Four = inline.lanes(t.freq, down)
+        let b1: Four = inline.lanes(t.freq, down + 4)
+        let a: Four = simd.shuffle(a0, a1, [0, 2, 4, 6])
+        let b: Four = simd.shuffle(b1, b0, [3, 1, 7, 5])
         inline.set_lanes(mut t.re, i, simd.sub(simd.mul(c, a), simd.mul(w, b)))
         inline.set_lanes(mut t.im, i, simd.add(simd.mul(w, a), simd.mul(c, b)))
     }

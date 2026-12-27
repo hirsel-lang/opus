@@ -65,8 +65,8 @@ fn limits(mut f: Frame) noalloc {
     let row = 21 * (2 * f.lm + f.channels - 1)
     for i in f.start .. f.end {
         let n = small(f.m * width(i))
-        f.cap[i] = (int.narrow(CAP[row + i]) + 64) * n * small(f.channels) / 4
-        f.threshold[i] = order.max(small(8 * f.channels), 3 * n / 2)
+        f.cap[i] = (int.narrow(CAP[row + i]) + 64) * n * small(f.channels) >> 2
+        f.threshold[i] = order.max(small(8 * f.channels), 3 * n >> 1)
     }
 }
 
@@ -202,14 +202,14 @@ fn fine_bits(mut f: Frame) noalloc {
                     0
                 }
             let log = den * (int.narrow(LOG_N[i]) + small(8 * f.lm))
-            let mut offset = log / 2 - den * 21
+            let mut offset = (log >> 1) - den * 21
             if n == 2 {
                 offset += 2 * den
             }
             if bits + offset < 16 * den {
-                offset += log / 4
+                offset += log >> 2
             } else if bits + offset < 24 * den {
-                offset += log / 8
+                offset += log >> 3
             }
             fine = order.min(
                 order.min(8i32, bits / floor),

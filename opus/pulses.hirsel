@@ -187,7 +187,7 @@ fn spread_pulses(mut s: Spectrum, at: u64, n: u64, k: u64, blocks: u64) noalloc 
     let angle = 0.7853981633974483f32 * gain * gain
     let c = std.float.cos_f32(angle)
     let sn = std.float.sin_f32(angle)
-    let size = n / blocks
+    let size = part(n, blocks)
     let mut stride = 0u64
     if n >= 8 * blocks {
         stride = 1
@@ -284,7 +284,7 @@ fn pulses(
     let mask = if blocks == 1 {
         1
     } else {
-        touched(s, at, n / blocks, blocks)
+        touched(s, at, part(n, blocks), blocks)
     }
     scale_in_place(mut s.x, at, n, gain / float.sqrt(real(energy)))
     if 2 * count < n && s.spread != 0 {

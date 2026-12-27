@@ -30,7 +30,8 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 fn laplace(mut e: entropy.Decoder, zero: u64, decay: u64) -> i64 noalloc {
-    let point = entropy.frequency(e, 32768)
+    let unit = entropy.one_of_power(e, 15)
+    let point = entropy.frequency(e, unit, 32768)
     let mut low = 0u64
     let mut mass = zero
     let mut value = 0i64
@@ -54,7 +55,7 @@ fn laplace(mut e: entropy.Decoder, zero: u64, decay: u64) -> i64 noalloc {
             low += mass
         }
     }
-    entropy.update(mut e, low, order.min(32768u64, low + mass), 32768)
+    entropy.update(mut e, unit, low, order.min(32768u64, low + mass), 32768)
     value
 }
 
