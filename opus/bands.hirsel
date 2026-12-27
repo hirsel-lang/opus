@@ -247,16 +247,6 @@ const HALF_ROOT: f32 = 0.7071067811865476
 // Replace each pair of values one stride apart by its scaled sum and difference.
 fn haar(mut x: Inline[f32, 4368], at: u64, n: u64, stride: u64) noalloc {
     let gain: Four = simd.splat(HALF_ROOT)
-    if stride == 4 {
-        for pair in 0u64 .. n / 8 {
-            let low = at + 8 * pair
-            let a: Four = inline.lanes(x, low)
-            let b: Four = inline.lanes(x, low + 4)
-            inline.set_lanes(mut x, low, simd.mul(simd.add(a, b), gain))
-            inline.set_lanes(mut x, low + 4, simd.mul(simd.sub(a, b), gain))
-        }
-        return
-    }
     if stride >= 4 {
         for pair in 0u64 .. n / (2 * stride) {
             let low = at + 2 * stride * pair

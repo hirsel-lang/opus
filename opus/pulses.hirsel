@@ -84,40 +84,6 @@ fn rotation(mut x: Inline[f32, 4368], at: u64, n: u64, step: u64, c: f32, s: f32
     let ss: Four = simd.splat(s)
     let end = at + n - step
     let mut i = at
-    if step >= 8 {
-        let cs: Eight = simd.splat(c)
-        let ss: Eight = simd.splat(s)
-        while i + 8 <= end {
-            let a: Eight = inline.lanes(x, i)
-            let b: Eight = inline.lanes(x, i + step)
-            inline.set_lanes(mut x, i, simd.sub(simd.mul(cs, a), simd.mul(ss, b)))
-            inline.set_lanes(mut x, i + step, simd.add(simd.mul(cs, b), simd.mul(ss, a)))
-            i += 8
-        }
-        while i < end {
-            let a = x[i]
-            let b = x[i + step]
-            x[i] = c * a - s * b
-            x[i + step] = c * b + s * a
-            i += 1
-        }
-        i = at + int.saturating_sub(n, 2 * step)
-        while i >= at + 8 {
-            i -= 8
-            let a: Eight = inline.lanes(x, i)
-            let b: Eight = inline.lanes(x, i + step)
-            inline.set_lanes(mut x, i, simd.sub(simd.mul(cs, a), simd.mul(ss, b)))
-            inline.set_lanes(mut x, i + step, simd.add(simd.mul(cs, b), simd.mul(ss, a)))
-        }
-        while i > at {
-            i -= 1
-            let a = x[i]
-            let b = x[i + step]
-            x[i] = c * a - s * b
-            x[i + step] = c * b + s * a
-        }
-        return
-    }
     if step >= 4 {
         while i + 4 <= end {
             let a: Four = inline.lanes(x, i)
