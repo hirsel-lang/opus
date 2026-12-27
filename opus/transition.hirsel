@@ -100,7 +100,6 @@ fn decode_frame(
     let mut e = entropy.start(data)
     let mut end = length
     let mut enter = false
-    let mut extra_range = 0u64
     if mode != Celt {
         if d.previous == Celt {
             d.speech = silk.initial()
@@ -142,16 +141,43 @@ fn decode_frame(
                 end = length - count
                 entropy.limit(mut e, end)
             }
-            if enter {
-                extra_range = side_frame(
-                    mut d.celt,
-                    mut w,
-                    list.slice(data, end, length),
-                    stride,
-                    at,
-                )?
-            }
         }
+    }
+    if end == 0 || end == length {
+        return finish(mut d, mut w, mut e, data, end, false, stride, at, repair)
+    }
+    // Two CELT frames follow, and the second may refuse.
+    let prior = d.celt
+    match finish(mut d, mut w, mut e, data, end, enter, stride, at, repair) {
+        Ok(()) => Ok(()),
+        Error(err) => {
+            d.celt = prior
+            Error(err)
+        },
+    }
+}
+
+// Decode the CELT layer of one frame and join it to the frame before. Redundant CELT data runs
+// from `end` on and enters or leaves this frame's mode.
+fn finish(
+    mut d: Decoder,
+    mut w: Scratch,
+    mut e: entropy.Decoder,
+    data: Bytes,
+    end: u64,
+    enter: bool,
+    stride: u64,
+    at: u64,
+    repair: bool,
+) -> Result[(), Error] noalloc {
+    let mode = w.layout.mode
+    let config = w.layout.config
+    let channels = w.layout.channels
+    let samples = w.layout.samples_per_frame
+    let length = list.len(data)
+    let mut extra_range = 0u64
+    if enter {
+        extra_range = side_frame(mut d.celt, mut w, list.slice(data, end, length), stride, at)?
     }
     // Without a redundant frame, bridge a SILK/CELT boundary with the
     // preceding mode's prediction. Preserve already decoded low bands.

@@ -225,6 +225,7 @@ fn history(mut st: CeltState, f: Frame) noalloc {
     }
 }
 
+// On refusal the state is as it was.
 fn celt_frame(
     mut st: CeltState,
     mut work: Scratch,
@@ -233,6 +234,7 @@ fn celt_frame(
     output_channels: u64,
     at: u64,
 ) -> Result[(), Error] noalloc {
+    let energy = st.energy
     header(mut e, mut st, mut f)
     allocate(mut e, mut f)
     refine(mut e, mut st, f)
@@ -244,6 +246,7 @@ fn celt_frame(
     // Xiph clamps unused uniform codes to the final legal symbol. This
     // remains decodable unless the frame's entropy budget was exceeded.
     if entropy.tell(e) > f.budget {
+        st.energy = energy
         return Error(InvalidPacket)
     }
     if anti {
