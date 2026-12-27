@@ -234,7 +234,7 @@ fn pitch_lag(st: CeltState, mut s: Spectrum, channels: u64) -> u64 noalloc {
                 enter(mut leaders, i, dot, energy)
             }
         }
-        energy = std.float.max_f32(1.0, energy + s.x[i + 332] * s.x[i + 332] - s.x[i] * s.x[i])
+        energy = std.float.max_f32(1.0, energy + (s.x[i + 332] * s.x[i + 332] - s.x[i] * s.x[i]))
     }
     let first = int.saturating_sub(2 * leaders.place[0], 2)
     let second = int.saturating_sub(2 * leaders.place[1], 2)
