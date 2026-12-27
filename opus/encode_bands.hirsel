@@ -173,27 +173,33 @@ fn first_best(w: EncodeScratch, n: u64, dot: f32, norm: f32) -> u64 noalloc {
 // Rank the suffix first and add the sign and magnitude offsets of the next
 // component, the reverse of pulses().
 fn rank_pulses(mut w: EncodeScratch, at: u64, n: u64) noalloc {
-    let zero: Eight = simd.splat(0.0)
-    let none: Bits = simd.splat(0)
-    for b in 0u64 .. (n + 7) / 8 {
-        let y: Bits = inline.lanes(w.y, 8 * b)
-        let below = simd.lt(inline.lanes(w.t.freq, at + 8 * b), zero)
-        inline.set_lanes(mut w.below, 8 * b, below & ~simd.eq(y, none))
-    }
     let mut row = 0u64
     let mut k = 0u64
     let mut code = 0u64
     let mut j = n
-    while j > 0 {
+    for _ in 0u64 .. order.min(15u64, n) {
         j -= 1
-        row += if n - j <= 15 {
-            ROW
-        } else {
-            NARROW
-        }
+        row += ROW
         code += int.widen(PLACES[row + k])
         k += int.widen(w.y[j])
-        code += int.widen(PLACES[row + k + 1] & w.below[j])
+        let below = if w.y[j] != 0 && float.lt(w.t.freq[at + j], 0.0) {
+            4294967295u32
+        } else {
+            0u32
+        }
+        code += int.widen(PLACES[row + k + 1] & below)
+    }
+    while j > 0 {
+        j -= 1
+        row += NARROW
+        code += int.widen(PLACES[row + k])
+        k += int.widen(w.y[j])
+        let below = if w.y[j] != 0 && float.lt(w.t.freq[at + j], 0.0) {
+            4294967295u32
+        } else {
+            0u32
+        }
+        code += int.widen(PLACES[row + k + 1] & below)
     }
     let least: u64 = int.widen(PLACES[row + k])
     let above: u64 = int.widen(PLACES[row + k + 1])
