@@ -28,32 +28,14 @@
 // NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-// Accumulate adjacent lags independently, in sample order for each lag.
-fn correlations(
-    x: Inline[f32, 4368],
-    start: u64,
-    reference: u64,
-    count: u64,
-) -> Inline[f32, 4] noalloc {
-    let mut a = 0.0f32
-    let mut b = 0.0f32
-    let mut c = 0.0f32
-    let mut d = 0.0f32
-    let mut x0 = x[start]
-    let mut x1 = x[start + 1]
-    let mut x2 = x[start + 2]
+// Accumulate eight adjacent lags side by side, each in sample order.
+fn correlations(x: Inline[f32, 4368], start: u64, reference: u64, count: u64) -> Eight noalloc {
+    let mut sums: Eight = simd.splat(0.0)
     for j in 0u64 .. count {
-        let v = x[reference + j]
-        let x3 = x[start + j + 3]
-        a += x0 * v
-        b += x1 * v
-        c += x2 * v
-        d += x3 * v
-        x0 = x1
-        x1 = x2
-        x2 = x3
+        let v: Eight = simd.splat(x[reference + j])
+        sums = simd.add(sums, simd.mul(inline.lanes(x, start + j), v))
     }
-    [a, b, c, d]
+    sums
 }
 
 fn prediction(x: Inline[f32, 4368], n: u64) -> Inline[f32, 24] noalloc {
@@ -69,11 +51,12 @@ fn prediction(x: Inline[f32, 4368], n: u64) -> Inline[f32, 24] noalloc {
         return a
     }
     for k in 0u64 .. n {
-        if k % 4 == 0 {
+        if k % 8 == 0 {
             let start = k + 1
-            let end = 1024 - (start + 3)
-            let sums = correlations(x, start, 0, end)
-            for lag in start .. start + 4 {
+            let end = 1024 - (start + 7)
+            let mut sums: Inline[f32, 8] = [0.0; 8]
+            inline.set_lanes(mut sums, 0, correlations(x, start, 0, end))
+            for lag in start .. order.min(start + 8, n + 1) {
                 let mut sum = sums[lag - start]
                 for j in end .. 1024 - lag {
                     sum += x[j + lag] * x[j]
@@ -101,32 +84,92 @@ fn prediction(x: Inline[f32, 4368], n: u64) -> Inline[f32, 24] noalloc {
     a
 }
 
+fn every_other(a: Eight, b: Eight) -> Eight noalloc {
+    simd.shuffle(a, b, [0, 2, 4, 6, 8, 10, 12, 14])
+}
+
+// The two lags with the best scores so far.
+type Leaders {
+    place: Inline[u64, 2],
+    score: Inline[f32, 2]
+}
+
+fn enter(mut l: Leaders, i: u64, dot: f32, energy: f32) noalloc {
+    if !float.lt(0.0, dot) {
+        return
+    }
+    let norm = dot * 1e-12
+    let score = norm * norm / energy
+    if float.lt(l.score[0], score) {
+        l.score[1] = l.score[0]
+        l.place[1] = l.place[0]
+        l.score[0] = score
+        l.place[0] = i
+    } else if float.lt(l.score[1], score) {
+        l.score[1] = score
+        l.place[1] = i
+    }
+}
+
+type Refined {
+    dot: Inline[f32, 8],
+    energy: Inline[f32, 8]
+}
+
+// Match eight adjacent lags on the half-rate grid.
+fn refined(s: Spectrum, first: u64) -> Refined noalloc {
+    let mut dots: Eight = simd.splat(0.0)
+    let mut energies: Eight = simd.splat(1.0)
+    for j in 0u64 .. 664 {
+        let v: Eight = inline.lanes(s.x, FOLD + first + j)
+        let reference: Eight = simd.splat(s.x[FOLD + 360 + j])
+        energies = simd.add(energies, simd.mul(v, v))
+        dots = simd.add(dots, simd.mul(v, reference))
+    }
+    let mut out = Refined(dot: [0.0; 8], energy: [0.0; 8])
+    inline.set_lanes(mut out.dot, 0, dots)
+    inline.set_lanes(mut out.energy, 0, energies)
+    out
+}
+
 // Whiten a half-rate downmix. Search at quarter rate, then refine only
 // the two strongest candidates on the half-rate grid.
 fn pitch_lag(st: CeltState, mut s: Spectrum, channels: u64) -> u64 noalloc {
+    let half: Eight = simd.splat(0.5)
+    let quarter: Eight = simd.splat(0.25)
     for c in 0u64 .. channels {
         let base = c * LINE
-        let mut left = 0.0f32
-        for i in 0u64 .. 1024 {
-            let mid = st.line[base + 2 * i]
-            let right = st.line[base + 2 * i + 1]
+        let first = 0.25 * st.line[base + 1] + 0.5 * st.line[base]
+        s.x[0] = if c == 0 {
+            0.0 + first
+        } else {
+            s.x[0] + 0.0 + first
+        }
+        // The last group writes one value past the half-rate signal.
+        for k in 0u64 .. 128 {
+            let i = 1 + 8 * k
+            let from = base + 2 * i
+            let past: Eight = inline.lanes(st.line, from - 1)
+            let a: Eight = inline.lanes(st.line, from)
+            let b: Eight = inline.lanes(st.line, from + 8)
+            let mid = every_other(a, b)
+            let right: Eight = simd.shuffle(a, b, [1, 3, 5, 7, 9, 11, 13, 15])
+            let left = simd.mul(quarter, every_other(past, inline.lanes(st.line, from + 7)))
             let v = if c == 0 {
                 left
             } else {
-                s.x[i] + left
+                simd.add(inline.lanes(s.x, i), left)
             }
-            s.x[i] = v + (0.25 * right + 0.5 * mid)
-            left = 0.25 * right
+            let middle = simd.add(simd.mul(quarter, right), simd.mul(half, mid))
+            inline.set_lanes(mut s.x, i, simd.add(v, middle))
         }
     }
-    let mut quiet = true
-    for i in 0u64 .. 1024 {
-        if !float.eq(s.x[i], 0.0) {
-            quiet = false
-            break
-        }
+    let zero: Eight = simd.splat(0.0)
+    let mut loud: Bits = simd.splat(0)
+    for k in 0u64 .. 128 {
+        loud |= ~simd.eq(inline.lanes(s.x, 8 * k), zero)
     }
-    if quiet {
+    if !simd.any(loud) {
         return 720
     }
     let mut a = prediction(s.x, 4)
@@ -145,80 +188,74 @@ fn pitch_lag(st: CeltState, mut s: Spectrum, channels: u64) -> u64 noalloc {
         }
         s.x[FOLD + j] = v
     }
-    for j in 5u64 .. 1024 {
-        let mut v = s.x[j]
-        v += a[0] * s.x[j - 1]
-        v += a[1] * s.x[j - 2]
-        v += a[2] * s.x[j - 3]
-        v += a[3] * s.x[j - 4]
-        v += a[4] * s.x[j - 5]
-        s.x[FOLD + j] = v
+    let a0: Eight = simd.splat(a[0])
+    let a1: Eight = simd.splat(a[1])
+    let a2: Eight = simd.splat(a[2])
+    let a3: Eight = simd.splat(a[3])
+    let a4: Eight = simd.splat(a[4])
+    // The last group writes five values past the signal.
+    for k in 0u64 .. 128 {
+        let j = 5 + 8 * k
+        let mut v: Eight = inline.lanes(s.x, j)
+        v = simd.add(v, simd.mul(a0, inline.lanes(s.x, j - 1)))
+        v = simd.add(v, simd.mul(a1, inline.lanes(s.x, j - 2)))
+        v = simd.add(v, simd.mul(a2, inline.lanes(s.x, j - 3)))
+        v = simd.add(v, simd.mul(a3, inline.lanes(s.x, j - 4)))
+        v = simd.add(v, simd.mul(a4, inline.lanes(s.x, j - 5)))
+        inline.set_lanes(mut s.x, FOLD + j, v)
     }
-    for i in 0u64 .. 512 {
-        s.x[i] = s.x[FOLD + 2 * i]
+    for k in 0u64 .. 64 {
+        let a: Eight = inline.lanes(s.x, FOLD + 16 * k)
+        let b: Eight = inline.lanes(s.x, FOLD + 16 * k + 8)
+        inline.set_lanes(mut s.x, 8 * k, every_other(a, b))
     }
-    let mut coarse: Inline[u64, 2] = [0, 1]
-    for pass in 0u64 .. 2 {
-        let mut best: Inline[u64, 2] = [0, 1]
-        let mut scores: Inline[f32, 2] = [-1.0, -1.0]
-        let mut floor = 1.0f32
-        let mut dots: Inline[f32, 4] = [0.0; 4]
-        for i in 0u64 .. 155 * (pass + 1) {
-            let mut dot = 0.0f32
-            let mut energy = 1.0f32
-            if pass == 0 {
-                if i % 4 == 0 {
-                    dots = correlations(s.x, i, 180, 332)
-                }
-                dot = dots[i % 4]
-                // All 16 windows contain this interval. Its energy bounds
-                // the score from above without reordering any winning sum.
-                if i % 16 == 0 {
-                    floor = 1.0
-                    for j in i + 15 .. i + 332 {
-                        floor += s.x[j] * s.x[j]
-                    }
-                }
-                if !float.lt(0.0, dot) {
-                    continue
-                }
-                let norm = dot * 1e-12
-                if !float.lt(scores[1], norm * norm / floor) {
-                    continue
-                }
-                for j in i .. i + 332 {
-                    energy += s.x[j] * s.x[j]
-                }
-            } else {
-                s.x[i] = 0.0
-                if int.abs(signed(i) - 2 * signed(coarse[0])) > 2
-                    && int.abs(signed(i) - 2 * signed(coarse[1])) > 2 {
-                    continue
-                }
-                for j in 0u64 .. 664 {
-                    let v = s.x[FOLD + i + j]
-                    energy += v * v
-                    dot += v * s.x[FOLD + 360 + j]
-                }
-                s.x[i] = std.float.max_f32(-1.0, dot)
-            }
-            if float.lt(0.0, dot) {
-                let norm = dot * 1e-12
-                let score = norm * norm / energy
-                if float.lt(scores[0], score) {
-                    scores[1] = scores[0]
-                    best[1] = best[0]
-                    scores[0] = score
-                    best[0] = i
-                } else if float.lt(scores[1], score) {
-                    scores[1] = score
-                    best[1] = i
-                }
+    let mut leaders = Leaders(place: [0, 1], score: [-1.0, -1.0])
+    let mut dots: Inline[f32, 8] = [0.0; 8]
+    let mut floor = 1.0f32
+    for i in 0u64 .. 155 {
+        if i % 8 == 0 {
+            inline.set_lanes(mut dots, 0, correlations(s.x, i, 180, 332))
+        }
+        // All 16 windows contain this interval. Its energy bounds
+        // the score from above without reordering any winning sum.
+        if i % 16 == 0 {
+            floor = 1.0
+            for j in i + 15 .. i + 332 {
+                floor += s.x[j] * s.x[j]
             }
         }
-        coarse = best
+        let dot = dots[i % 8]
+        if !float.lt(0.0, dot) {
+            continue
+        }
+        let norm = dot * 1e-12
+        if !float.lt(leaders.score[1], norm * norm / floor) {
+            continue
+        }
+        let mut energy = 1.0f32
+        for j in i .. i + 332 {
+            energy += s.x[j] * s.x[j]
+        }
+        enter(mut leaders, i, dot, energy)
     }
-    let i = coarse[0]
+    let first = int.saturating_sub(2 * leaders.place[0], 2)
+    let second = int.saturating_sub(2 * leaders.place[1], 2)
+    let near = refined(s, first)
+    let far = refined(s, second)
+    let last = 2 * leaders.place[0] + 2
+    let far_last = 2 * leaders.place[1] + 2
+    leaders = Leaders(place: [0, 1], score: [-1.0, -1.0])
+    for i in 0u64 .. 310 {
+        s.x[i] = 0.0
+        if i >= first && i <= last {
+            s.x[i] = std.float.max_f32(-1.0, near.dot[i - first])
+            enter(mut leaders, i, near.dot[i - first], near.energy[i - first])
+        } else if i >= second && i <= far_last {
+            s.x[i] = std.float.max_f32(-1.0, far.dot[i - second])
+            enter(mut leaders, i, far.dot[i - second], far.energy[i - second])
+        }
+    }
+    let i = leaders.place[0]
     let lag = 720 - 2 * i
     if i > 0 && i < 309 {
         let left = s.x[i - 1]
@@ -255,16 +292,19 @@ fn extrapolate(
             s.x[FOLD + j] = x
         }
     } else {
-        // Only the first len residuals contribute. Up to seven extra lanes
+        // Only the first len residuals contribute. Up to 15 extra lanes
         // are inside scratch and overwritten or ignored.
-        for group in 0u64 .. (len + 7) / 8 {
-            let j = group * 8
-            let mut x: Simd[f32, 8] = inline.lanes(s.x, 24 + j)
+        for group in 0u64 .. (len + 15) / 16 {
+            let j = group * 16
+            let mut x: Eight = inline.lanes(s.x, 24 + j)
+            let mut y: Eight = inline.lanes(s.x, 32 + j)
             for k in 0u64 .. 24 {
-                let prev: Simd[f32, 8] = inline.lanes(s.x, j + 23 - k)
-                x = simd.add(x, simd.mul(prev, simd.splat(a[k])))
+                let gain: Eight = simd.splat(a[k])
+                x = simd.add(x, simd.mul(inline.lanes(s.x, j + 23 - k), gain))
+                y = simd.add(y, simd.mul(inline.lanes(s.x, j + 31 - k), gain))
             }
             inline.set_lanes(mut s.x, FOLD + j, x)
+            inline.set_lanes(mut s.x, FOLD + j + 8, y)
         }
     }
     let mut first = 1.0f32
