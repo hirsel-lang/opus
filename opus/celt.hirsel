@@ -165,12 +165,22 @@ fn frame_info(lm: u64, start: u64, end: u64, channels: Channels, length: u64) ->
     )
 }
 
+// One array holds both channels' spectra, then the normalized bands that later ones fold from,
+// then three rows of one band: its folding source, that source by block, and its pulses by block.
+const FOLD: u64 = 1920
+
+const LOW: u64 = 3840
+
+const SORTED: u64 = 4016
+
+const MIXED: u64 = 4192
+
+const NONE: u64 = 8192
+
 type Spectrum {
-    x: Inline[f32, 1920],
-    fold: Inline[f32, 1920],
-    low: Inline[f32, 176],
+    x: Inline[f32, 4368],
     masks: Inline[u64, 42],
-    seed: u64,
+    seed: u32,
     left: i64,
     band: u64,
     spread: u64,
@@ -181,9 +191,7 @@ type Spectrum {
 
 fn spectrum() -> Spectrum noalloc {
     Spectrum(
-        x: [0.0; 1920],
-        fold: [0.0; 1920],
-        low: [0.0; 176],
+        x: [0.0; 4368],
         masks: [0; 42],
         seed: 0,
         left: 0,
@@ -228,7 +236,7 @@ fn celt_frame(
     header(mut e, mut st, mut f)
     allocate(mut e, mut f)
     refine(mut e, mut st, f)
-    work.spec.seed = st.seed
+    work.spec.seed = int.narrow(st.seed)
     work.spec.mono = output_channels == 1
     shapes(mut e, mut work.spec, f)
     let anti = f.reserve > 0 && entropy.raw(mut e, 1) != 0

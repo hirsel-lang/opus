@@ -809,7 +809,7 @@ const CACHE: Inline[
 ]
 
 const COST: Inline[
-    u64,
+    u8,
     392,
 ] = [
     40,

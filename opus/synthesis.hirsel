@@ -147,7 +147,7 @@ fn emphasis(
     st.memory[channels - 1] = simd.extract(mem, 1)
 }
 
-fn scale(mut x: Inline[f32, 1920], from: u64, to: u64, gain: f32) noalloc {
+fn scale(mut x: Inline[f32, 4368], from: u64, to: u64, gain: f32) noalloc {
     let four = (to - from) / 4
     let wide: Four = simd.splat(gain)
     for k in 0u64 .. four {
@@ -158,7 +158,7 @@ fn scale(mut x: Inline[f32, 1920], from: u64, to: u64, gain: f32) noalloc {
     }
 }
 
-fn clear(mut x: Inline[f32, 1920], from: u64, to: u64) noalloc {
+fn clear(mut x: Inline[f32, 4368], from: u64, to: u64) noalloc {
     let eight = (to - from) / 8
     let zero: Eight = simd.splat(0.0)
     for k in 0u64 .. eight {
@@ -166,6 +166,31 @@ fn clear(mut x: Inline[f32, 1920], from: u64, to: u64) noalloc {
     }
     for j in from + 8 * eight .. to {
         x[j] = 0.0
+    }
+}
+
+// Halve the sum of a range and the same range 960 later.
+fn average(mut x: Inline[f32, 4368], from: u64, to: u64) noalloc {
+    let four = (to - from) / 4
+    let half: Four = simd.splat(0.5)
+    for k in 0u64 .. four {
+        let a: Four = inline.lanes(x, from + 4 * k)
+        let b: Four = inline.lanes(x, from + 4 * k + 960)
+        inline.set_lanes(mut x, from + 4 * k, simd.mul(half, simd.add(a, b)))
+    }
+    for j in from + 4 * four .. to {
+        x[j] = 0.5 * (x[j] + x[j + 960])
+    }
+}
+
+fn duplicate(mut x: Inline[f32, 4368], from: u64, to: u64, n: u64) noalloc {
+    let four = n / 4
+    for k in 0u64 .. four {
+        let v: Four = inline.lanes(x, from + 4 * k)
+        inline.set_lanes(mut x, to + 4 * k, v)
+    }
+    for j in 4 * four .. n {
+        x[to + j] = x[from + j]
     }
 }
 
@@ -197,9 +222,7 @@ fn synthesis(
     for c in 0u64 .. channels {
         let from = 960 * (c % f.channels)
         if channels == 1 && f.channels == 2 {
-            for j in first .. last {
-                s.x[j] = 0.5 * (s.x[j] + s.x[j + 960])
-            }
+            average(mut s.x, first, last)
         }
         advance(mut st.line, c, n)
         let to = c * LINE + HISTORY - n

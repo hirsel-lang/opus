@@ -109,7 +109,7 @@ fn put_angle(mut w: EncodeScratch, at: u64, half: u64, q: u64) -> u64 noalloc {
 
 fn encode_partition(mut w: EncodeScratch, band: u64, at: u64, n: u64, bits: i64, lm: i64) noalloc {
     let base = index(CACHE[index(lm + 1) * 21 + band])
-    if lm < 0 || n <= 2 || bits <= signed(COST[base + COST[base]]) + 12 {
+    if lm < 0 || n <= 2 || bits <= top_price(base) + 12 {
         let q = pulse_index(base, bits, w.left)
         w.left -= cost(base, q)
         if q > 0 {

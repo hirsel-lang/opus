@@ -43,6 +43,8 @@ fn log_component(x: i64) -> i64 noalloc {
     signed(bits) * 2048 + frac_mul(norm, frac_mul(norm, -2597) + 7932)
 }
 
+const EXPONENT: Inline[u64, 8] = [16384, 17866, 19483, 21247, 23170, 25267, 27554, 30048]
+
 fn resolution(n: u64, bits: i64, cap: i64, stereo: bool) -> u64 noalloc {
     let two = stereo && n == 2
     let den = signed(2 * n - 1 - flag(two))
@@ -56,8 +58,7 @@ fn resolution(n: u64, bits: i64, cap: i64, stereo: bool) -> u64 noalloc {
     if qb < 4 {
         return 1
     }
-    let exp: Inline[u64, 8] = [16384, 17866, 19483, 21247, 23170, 25267, 27554, 30048]
-    let q = exp[index(qb) % 8] >> (14 - index(qb) / 8)
+    let q = EXPONENT[index(qb) % 8] >> (14 - index(qb) / 8)
     ((q + 1) / 2) * 2
 }
 
@@ -176,7 +177,7 @@ fn partition(
     fill: u64,
 ) -> u64 noalloc {
     let base = index(CACHE[index(lm + 1) * 21 + s.band])
-    if lm < 0 || n <= 2 || bits <= signed(COST[base + COST[base]]) + 12 {
+    if lm < 0 || n <= 2 || bits <= top_price(base) + 12 {
         let q = pulse_index(base, bits, s.left)
         s.left -= cost(base, q)
         if q == 0 {
@@ -240,57 +241,164 @@ fn partition(
     x | (y << (blocks / 2))
 }
 
-fn haar(mut s: Spectrum, at: u64, n: u64, stride: u64, low: bool) noalloc {
-    for pair in 0u64 .. n / (2 * stride) {
-        for j in 0u64 .. stride {
-            let i = at + 2 * stride * pair + j
-            let a = if low {
-                s.low[i]
-            } else {
-                s.x[i]
+const HALF_ROOT: f32 = 0.7071067811865476
+
+// Replace each pair of values one stride apart by its scaled sum and difference.
+fn haar(mut x: Inline[f32, 4368], at: u64, n: u64, stride: u64) noalloc {
+    let gain: Four = simd.splat(HALF_ROOT)
+    if stride >= 4 {
+        for pair in 0u64 .. n / (2 * stride) {
+            let low = at + 2 * stride * pair
+            for k in 0u64 .. stride / 4 {
+                let a: Four = inline.lanes(x, low + 4 * k)
+                let b: Four = inline.lanes(x, low + stride + 4 * k)
+                inline.set_lanes(mut x, low + 4 * k, simd.mul(simd.add(a, b), gain))
+                inline.set_lanes(mut x, low + stride + 4 * k, simd.mul(simd.sub(a, b), gain))
             }
-            let b = if low {
-                s.low[i + stride]
-            } else {
-                s.x[i + stride]
-            }
-            let sum = (a + b) * 0.7071067811865476
-            let diff = (a - b) * 0.7071067811865476
-            if low {
-                s.low[i] = sum
-                s.low[i + stride] = diff
-            } else {
-                s.x[i] = sum
-                s.x[i + stride] = diff
-            }
+        }
+        return
+    }
+    let eight = n / 8
+    if stride == 1 {
+        for k in 0u64 .. eight {
+            let v: Four = inline.lanes(x, at + 8 * k)
+            let w: Four = inline.lanes(x, at + 8 * k + 4)
+            let a: Four = simd.shuffle(v, w, [0, 2, 4, 6])
+            let b: Four = simd.shuffle(v, w, [1, 3, 5, 7])
+            let sum = simd.mul(simd.add(a, b), gain)
+            let diff = simd.mul(simd.sub(a, b), gain)
+            inline.set_lanes(mut x, at + 8 * k, simd.shuffle(sum, diff, [0, 4, 1, 5]))
+            inline.set_lanes(mut x, at + 8 * k + 4, simd.shuffle(sum, diff, [2, 6, 3, 7]))
+        }
+    } else {
+        for k in 0u64 .. eight {
+            let v: Four = inline.lanes(x, at + 8 * k)
+            let w: Four = inline.lanes(x, at + 8 * k + 4)
+            let a: Four = simd.shuffle(v, w, [0, 1, 4, 5])
+            let b: Four = simd.shuffle(v, w, [2, 3, 6, 7])
+            let sum = simd.mul(simd.add(a, b), gain)
+            let diff = simd.mul(simd.sub(a, b), gain)
+            inline.set_lanes(mut x, at + 8 * k, simd.shuffle(sum, diff, [0, 1, 4, 5]))
+            inline.set_lanes(mut x, at + 8 * k + 4, simd.shuffle(sum, diff, [2, 3, 6, 7]))
+        }
+    }
+    for pair in 4 * eight / stride .. n / (2 * stride) {
+        for j in at + 2 * stride * pair .. at + 2 * stride * pair + stride {
+            let a = x[j]
+            let b = x[j + stride]
+            x[j] = (a + b) * HALF_ROOT
+            x[j + stride] = (a - b) * HALF_ROOT
         }
     }
 }
 
-fn shuffle(mut s: Spectrum, at: u64, n: u64, stride: u64, long: bool, low: bool) noalloc {
-    let mut tmp: Inline[f32, 176] = [0.0; 176]
+type Square {
+    a: Four,
+    b: Four,
+    c: Four,
+    d: Four
+}
+
+fn turned(a: Four, b: Four, c: Four, d: Four) -> Square noalloc {
+    let e: Four = simd.shuffle(a, b, [0, 4, 1, 5])
+    let f: Four = simd.shuffle(c, d, [0, 4, 1, 5])
+    let g: Four = simd.shuffle(a, b, [2, 6, 3, 7])
+    let h: Four = simd.shuffle(c, d, [2, 6, 3, 7])
+    Square(
+        a: simd.shuffle(e, f, [0, 1, 4, 5]),
+        b: simd.shuffle(e, f, [2, 3, 6, 7]),
+        c: simd.shuffle(g, h, [0, 1, 4, 5]),
+        d: simd.shuffle(g, h, [2, 3, 6, 7]),
+    )
+}
+
+// The row that holds block i. Blocks split from a long one are stored in Hadamard order.
+fn row_of(stride: u64, long: bool, i: u64) -> u64 noalloc {
+    if long {
+        HADAMARD[stride - 2 + i]
+    } else {
+        i
+    }
+}
+
+// Gather the interleaved values of each block into a row of its own.
+fn sort_blocks(
+    mut x: Inline[f32, 4368],
+    from: u64,
+    to: u64,
+    n: u64,
+    stride: u64,
+    long: bool,
+) noalloc {
     let size = n / stride
-    for i in 0u64 .. stride {
-        let row = if long {
-            HADAMARD[stride - 2 + i]
-        } else {
-            i
-        }
-        for j in 0u64 .. size {
-            let a = row * size + j
-            let b = j * stride + i
-            if low {
-                tmp[a] = s.low[b]
-            } else {
-                tmp[b] = s.x[at + a]
+    let mut done = 0u64
+    if stride >= 4 {
+        done = size / 4 * 4
+        for q in 0u64 .. stride / 4 {
+            let r0 = to + size * row_of(stride, long, 4 * q)
+            let r1 = to + size * row_of(stride, long, 4 * q + 1)
+            let r2 = to + size * row_of(stride, long, 4 * q + 2)
+            let r3 = to + size * row_of(stride, long, 4 * q + 3)
+            for k in 0u64 .. size / 4 {
+                let b = from + 4 * k * stride + 4 * q
+                let t = turned(
+                    inline.lanes(x, b),
+                    inline.lanes(x, b + stride),
+                    inline.lanes(x, b + 2 * stride),
+                    inline.lanes(x, b + 3 * stride),
+                )
+                inline.set_lanes(mut x, r0 + 4 * k, t.a)
+                inline.set_lanes(mut x, r1 + 4 * k, t.b)
+                inline.set_lanes(mut x, r2 + 4 * k, t.c)
+                inline.set_lanes(mut x, r3 + 4 * k, t.d)
             }
         }
     }
-    for j in 0u64 .. n {
-        if low {
-            s.low[j] = tmp[j]
-        } else {
-            s.x[at + j] = tmp[j]
+    for i in 0u64 .. stride {
+        let row = to + size * row_of(stride, long, i)
+        for j in done .. size {
+            x[row + j] = x[from + j * stride + i]
+        }
+    }
+}
+
+// The inverse of sort_blocks.
+fn mix_blocks(
+    mut x: Inline[f32, 4368],
+    from: u64,
+    to: u64,
+    n: u64,
+    stride: u64,
+    long: bool,
+) noalloc {
+    let size = n / stride
+    let mut done = 0u64
+    if stride >= 4 {
+        done = size / 4 * 4
+        for q in 0u64 .. stride / 4 {
+            let r0 = from + size * row_of(stride, long, 4 * q)
+            let r1 = from + size * row_of(stride, long, 4 * q + 1)
+            let r2 = from + size * row_of(stride, long, 4 * q + 2)
+            let r3 = from + size * row_of(stride, long, 4 * q + 3)
+            for k in 0u64 .. size / 4 {
+                let b = to + 4 * k * stride + 4 * q
+                let t = turned(
+                    inline.lanes(x, r0 + 4 * k),
+                    inline.lanes(x, r1 + 4 * k),
+                    inline.lanes(x, r2 + 4 * k),
+                    inline.lanes(x, r3 + 4 * k),
+                )
+                inline.set_lanes(mut x, b, t.a)
+                inline.set_lanes(mut x, b + stride, t.b)
+                inline.set_lanes(mut x, b + 2 * stride, t.c)
+                inline.set_lanes(mut x, b + 3 * stride, t.d)
+            }
+        }
+    }
+    for i in 0u64 .. stride {
+        let row = from + size * row_of(stride, long, i)
+        for j in done .. size {
+            x[to + j * stride + i] = x[row + j]
         }
     }
 }
@@ -308,8 +416,14 @@ fn single(mut e: entropy.Decoder, mut s: Spectrum, at: u64) noalloc {
     }
 }
 
-// Source and destination index the two 960-bin folding planes. An index
-// beyond both planes disables folding for the corresponding direction.
+const JOIN: Inline[u64, 16] = [0, 1, 1, 1, 2, 3, 3, 3, 2, 3, 3, 3, 2, 3, 3, 3]
+
+const EXPAND: Inline[
+    u64,
+    16,
+] = [0, 3, 12, 15, 48, 51, 60, 63, 192, 195, 204, 207, 240, 243, 252, 255]
+
+// Source is where to fold from and dest where to keep the band for later folding, or NONE.
 fn band(
     mut e: entropy.Decoder,
     mut s: Spectrum,
@@ -325,92 +439,95 @@ fn band(
 ) -> u64 noalloc {
     if n == 1 {
         single(mut e, mut s, at)
-        if dest < 1920 {
-            s.fold[dest] = s.x[at]
+        if dest < NONE {
+            s.x[dest] = s.x[at]
         }
         return 1
     }
-    let low = source < 1920
-    if low {
-        for j in 0u64 .. n {
-            s.low[j] = s.fold[source + j]
-        }
+    let mut low = source
+    let folds = source < NONE
+    if folds && s.tf != 0 {
+        duplicate(mut s.x, source, LOW, n)
+        low = LOW
     }
     let recombine = index(order.max(0i64, s.tf))
     let mut mask = fill
-    let join: Inline[u64, 16] = [0, 1, 1, 1, 2, 3, 3, 3, 2, 3, 3, 3, 2, 3, 3, 3]
     for k in 0u64 .. recombine {
-        if low {
-            haar(mut s, 0, n, 1u64 << k, true)
+        if folds {
+            haar(mut s.x, LOW, n, 1u64 << k)
         }
-        mask = join[mask & 15] | (join[(mask >> 4) & 15] << 2)
+        mask = JOIN[mask & 15] | (JOIN[(mask >> 4) & 15] << 2)
     }
     let mut b = blocks >> recombine
     let mut divide = 0u64
     while (n / b) % 2 == 0 && signed(divide) < -s.tf {
-        if low {
-            haar(mut s, 0, n, b, true)
+        if folds {
+            haar(mut s.x, LOW, n, b)
         }
         mask |= mask << b
         b *= 2
         divide += 1
     }
-    if low && b > 1 {
-        shuffle(mut s, 0, n, b << recombine, blocks == 1, true)
-    }
-    let from = if low {
-        0u64
-    } else {
-        176u64
-    }
-    let mut cm = partition(mut e, mut s, at, n, bits, b, lm, from, gain, mask)
+    let mut cm = 0u64
     if b > 1 {
-        shuffle(mut s, at, n, b << recombine, blocks == 1, false)
+        let stride = b << recombine
+        if folds {
+            sort_blocks(mut s.x, low, SORTED, n, stride, blocks == 1)
+            low = SORTED
+        }
+        cm = partition(mut e, mut s, MIXED, n, bits, b, lm, low, gain, mask)
+        mix_blocks(mut s.x, MIXED, at, n, stride, blocks == 1)
+    } else {
+        cm = partition(mut e, mut s, at, n, bits, b, lm, low, gain, mask)
     }
     for k in 0u64 .. divide {
         b /= 2
         cm |= cm >> b
-        haar(mut s, at, n, b, false)
+        haar(mut s.x, at, n, b)
     }
-    let expand: Inline[
-        u64,
-        16,
-    ] = [0, 3, 12, 15, 48, 51, 60, 63, 192, 195, 204, 207, 240, 243, 252, 255]
     for k in 0u64 .. recombine {
-        cm = expand[cm & 15]
-        haar(mut s, at, n, 1u64 << k, false)
+        cm = EXPAND[cm & 15]
+        haar(mut s.x, at, n, 1u64 << k)
     }
-    if dest < 1920 {
-        let scale = float.sqrt(real(n))
-        for j in 0u64 .. n {
-            s.fold[dest + j] = s.x[at + j] * scale
-        }
+    if dest < NONE {
+        duplicate(mut s.x, at, dest, n)
+        scale(mut s.x, dest, dest + n, float.sqrt(real(n)))
     }
     cm & ((1u64 << blocks) - 1)
 }
 
-fn merge(mut s: Spectrum, at: u64, n: u64, mid: f32) noalloc {
+fn merge(mut x: Inline[f32, 4368], at: u64, n: u64, mid: f32) noalloc {
     let mut cross = 0.0f32
     let mut power = 0.0f32
     for j in at .. at + n {
-        cross += s.x[j] * s.x[960 + j]
-        power += s.x[960 + j] * s.x[960 + j]
+        let side = x[960 + j]
+        cross += x[j] * side
+        power += side * side
     }
     let l = mid * mid + power - 2.0 * mid * cross
     let r = mid * mid + power + 2.0 * mid * cross
     if float.lt(l, 0.0006) || float.lt(r, 0.0006) {
-        for j in at .. at + n {
-            s.x[960 + j] = s.x[j]
-        }
+        duplicate(mut x, at, at + 960, n)
         return
     }
     let lg = 1.0f32 / float.sqrt(l)
     let rg = 1.0f32 / float.sqrt(r)
-    for j in at .. at + n {
-        let x = mid * s.x[j]
-        let y = s.x[j + 960]
-        s.x[j] = (x - y) * lg
-        s.x[j + 960] = (x + y) * rg
+    let four = n / 4
+    let m: Four = simd.splat(mid)
+    let wl: Four = simd.splat(lg)
+    let wr: Four = simd.splat(rg)
+    for k in 0u64 .. four {
+        let j = at + 4 * k
+        let a = simd.mul(m, inline.lanes(x, j))
+        let b: Four = inline.lanes(x, j + 960)
+        inline.set_lanes(mut x, j, simd.mul(simd.sub(a, b), wl))
+        inline.set_lanes(mut x, j + 960, simd.mul(simd.add(a, b), wr))
+    }
+    for j in at + 4 * four .. at + n {
+        let a = mid * x[j]
+        let b = x[j + 960]
+        x[j] = (a - b) * lg
+        x[j + 960] = (a + b) * rg
     }
 }
 
@@ -428,7 +545,7 @@ fn stereo_band(
     if n == 1 {
         single(mut e, mut s, at)
         single(mut e, mut s, at + 960)
-        s.fold[at] = s.x[at]
+        s.x[FOLD + at] = s.x[at]
         return 1
     }
     let t = split(mut e, mut s, n, bits, blocks, lm, true, false, fill)
@@ -460,7 +577,7 @@ fn stereo_band(
             blocks,
             lm,
             source,
-            at,
+            FOLD + at,
             1.0,
             fill,
         )
@@ -477,7 +594,7 @@ fn stereo_band(
         let mut side = t.bits - mid
         let left = s.left
         if mid >= side {
-            cm = band(mut e, mut s, at, n, mid, blocks, lm, source, at, 1.0, t.fill)
+            cm = band(mut e, mut s, at, n, mid, blocks, lm, source, FOLD + at, 1.0, t.fill)
             if t.angle != 0 {
                 side += order.max(0i64, mid - (left - s.left) - 24)
             }
@@ -489,8 +606,8 @@ fn stereo_band(
                 side,
                 blocks,
                 lm,
-                1920,
-                1920,
+                NONE,
+                NONE,
                 t.side,
                 t.fill >> blocks,
             )
@@ -503,17 +620,17 @@ fn stereo_band(
                 side,
                 blocks,
                 lm,
-                1920,
-                1920,
+                NONE,
+                NONE,
                 t.side,
                 t.fill >> blocks,
             )
             if t.angle != 16384 {
                 mid += order.max(0i64, side - (left - s.left) - 24)
             }
-            cm |= band(mut e, mut s, at, n, mid, blocks, lm, source, at, 1.0, t.fill)
+            cm |= band(mut e, mut s, at, n, mid, blocks, lm, source, FOLD + at, 1.0, t.fill)
         }
-        merge(mut s, at, n, t.mid)
+        merge(mut s.x, at, n, t.mid)
     }
     if t.invert {
         for j in at .. at + n {
@@ -561,33 +678,35 @@ fn shapes(mut e: entropy.Decoder, mut s: Spectrum, f: Frame) noalloc {
         // In hybrid mode the second band is wider than its sole folding source.
         if f.start != 0 && i == f.start + 1 {
             for c in 0u64 .. 1 + flag(dual) {
-                for j in 0u64 .. 4 * f.m {
-                    s.fold[c * 960 + at + j] = s.fold[c * 960 + at - 4 * f.m + j]
-                }
+                let to = FOLD + c * 960 + at
+                duplicate(mut s.x, to - 4 * f.m, to, 4 * f.m)
             }
         }
-        let mut source = 1920u64
+        let mut source = NONE
         let mut x = (1u64 << blocks) - 1
         let mut y = x
         if anchor != 0 && (s.spread != 3 || blocks > 1 || s.tf < 0) {
-            source = order.max(origin, int.saturating_sub(f.m * EDGE[anchor], n))
+            let from = order.max(origin, int.saturating_sub(f.m * EDGE[anchor], n))
+            source = FOLD + from
             x = 0
             y = 0
-            for j in f.start .. i {
-                if f.m * EDGE[j + 1] > source && f.m * EDGE[j] < source + n {
-                    x |= s.masks[j]
-                    y |= s.masks[21 + j]
-                }
+            // Every band that the folded range touches.
+            let mut j = anchor
+            while f.m * EDGE[j] > from {
+                j -= 1
+            }
+            while j < i && f.m * EDGE[j] < from + n {
+                x |= s.masks[j]
+                y |= s.masks[21 + j]
+                j += 1
             }
         }
         if dual && i == f.intensity {
             dual = false
-            for j in origin .. at {
-                s.fold[j] = 0.5 * (s.fold[j] + s.fold[j + 960])
-            }
+            average(mut s.x, FOLD + origin, FOLD + at)
         }
         if dual {
-            x = band(mut e, mut s, at, n, bits / 2, blocks, lm, source, at, 1.0, x)
+            x = band(mut e, mut s, at, n, bits / 2, blocks, lm, source, FOLD + at, 1.0, x)
             y = band(
                 mut e,
                 mut s,
@@ -596,8 +715,12 @@ fn shapes(mut e: entropy.Decoder, mut s: Spectrum, f: Frame) noalloc {
                 bits / 2,
                 blocks,
                 lm,
-                source + 960,
-                at + 960,
+                if source < NONE {
+                    source + 960
+                } else {
+                    NONE
+                },
+                FOLD + at + 960,
                 1.0,
                 y,
             )
@@ -605,7 +728,7 @@ fn shapes(mut e: entropy.Decoder, mut s: Spectrum, f: Frame) noalloc {
             if f.channels == 2 {
                 x = stereo_band(mut e, mut s, at, n, bits, blocks, lm, source, x | y)
             } else {
-                x = band(mut e, mut s, at, n, bits, blocks, lm, source, at, 1.0, x)
+                x = band(mut e, mut s, at, n, bits, blocks, lm, source, FOLD + at, 1.0, x)
             }
             y = x
         }
@@ -638,6 +761,7 @@ fn anti_collapse(mut s: Spectrum, st: CeltState, f: Frame) noalloc {
             }
             let r = std.float.min_f32(threshold, scale * std.float.exp2_f32(-diff))
                 / float.sqrt(real(n))
+            let low = -r
             let at = 960 * c + EDGE[i] * f.m
             let mut changed = false
             for k in 0u64 .. f.m {
@@ -647,7 +771,7 @@ fn anti_collapse(mut s: Spectrum, st: CeltState, f: Frame) noalloc {
                         s.x[at + sample * f.m + k] = if seed & 32768 != 0 {
                             r
                         } else {
-                            -r
+                            low
                         }
                     }
                     changed = true

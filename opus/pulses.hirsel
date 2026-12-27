@@ -78,7 +78,7 @@ fn normalize(mut s: Spectrum, at: u64, n: u64, gain: f32) noalloc {
 }
 
 // Turn each value with the one `step` later, first upwards and then back down.
-fn rotation(mut x: Inline[f32, 1920], at: u64, n: u64, step: u64, c: f32, s: f32) noalloc {
+fn rotation(mut x: Inline[f32, 4368], at: u64, n: u64, step: u64, c: f32, s: f32) noalloc {
     for i in at .. at + n - step {
         let a = x[i]
         let b = x[i + step]
@@ -96,7 +96,7 @@ fn rotation(mut x: Inline[f32, 1920], at: u64, n: u64, step: u64, c: f32, s: f32
 }
 
 // The same with a step of one, where one value of each pair stays at hand.
-fn rotation1(mut x: Inline[f32, 1920], at: u64, n: u64, c: f32, s: f32) noalloc {
+fn rotation1(mut x: Inline[f32, 4368], at: u64, n: u64, c: f32, s: f32) noalloc {
     let mut a = x[at]
     for i in at .. at + n - 1 {
         let b = x[i + 1]
@@ -225,8 +225,8 @@ fn pulses(
     mask
 }
 
-fn random(seed: u64) -> u64 noalloc {
-    (1664525 * seed + 1013904223) & 4294967295
+fn random(seed: u32) -> u32 noalloc {
+    int.wrapping_add(int.wrapping_mul(1664525, seed), 1013904223)
 }
 
 fn fill_band(
@@ -244,22 +244,24 @@ fn fill_band(
         clear(mut s.x, at, at + n)
         return 0
     }
-    for j in 0u64 .. n {
-        s.seed = random(s.seed)
-        if low >= 176 {
-            let val: i32 = int.truncate(s.seed)
-            s.x[at + j] = float.from_int(val >> 20)
-        } else {
-            let noise = if s.seed & 32768 != 0 {
-                0.00390625f32
-            } else {
-                -0.00390625f32
-            }
-            s.x[at + j] = s.low[low + j] + noise
+    let mut seed = s.seed
+    if low >= NONE {
+        for j in at .. at + n {
+            seed = random(seed)
+            let v: i32 = int.truncate(seed)
+            s.x[j] = float.from_int(v >> 20)
+        }
+    } else {
+        for j in 0u64 .. n {
+            seed = random(seed)
+            // Bit 15 clear gives the sign.
+            let noise = float.from_bits32(0x3b800000 | ((~seed & 32768) << 16))
+            s.x[at + j] = s.x[low + j] + noise
         }
     }
+    s.seed = seed
     normalize(mut s, at, n, gain)
-    if low >= 176 {
+    if low >= NONE {
         all
     } else {
         mask
@@ -270,28 +272,38 @@ fn cost(base: u64, q: u64) -> i64 noalloc {
     if q == 0 {
         0
     } else {
-        signed(COST[base + q]) + 1
+        price(base, q)
     }
+}
+
+fn price(base: u64, q: u64) -> i64 noalloc {
+    let v: i64 = int.widen(COST[base + q])
+    v + 1
 }
 
 fn pulse_index(base: u64, bits: i64, left: i64) -> u64 noalloc {
     let mut lo = 0u64
-    let mut hi = COST[base]
+    let mut hi: u64 = int.widen(COST[base])
     while lo + 1 < hi {
         let mid = (lo + hi + 1) / 2
-        if cost(base, mid) >= bits {
+        if price(base, mid) >= bits {
             hi = mid
         } else {
             lo = mid
         }
     }
-    let mut q = if bits - cost(base, lo) <= cost(base, hi) - bits {
+    let mut q = if bits - cost(base, lo) <= price(base, hi) - bits {
         lo
     } else {
         hi
     }
-    while q > 0 && cost(base, q) > left {
+    while q > 0 && price(base, q) > left {
         q -= 1
     }
     q
+}
+
+// The most bits one codebook can use.
+fn top_price(base: u64) -> i64 noalloc {
+    price(base, int.widen(COST[base])) - 1
 }

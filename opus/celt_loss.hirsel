@@ -30,7 +30,7 @@
 
 // Accumulate adjacent lags independently, in sample order for each lag.
 fn correlations(
-    x: Inline[f32, 1920],
+    x: Inline[f32, 4368],
     start: u64,
     reference: u64,
     count: u64,
@@ -56,7 +56,7 @@ fn correlations(
     [a, b, c, d]
 }
 
-fn prediction(x: Inline[f32, 1920], n: u64) -> Inline[f32, 24] noalloc {
+fn prediction(x: Inline[f32, 4368], n: u64) -> Inline[f32, 24] noalloc {
     let mut ac: Inline[f32, 25] = [0.0; 25]
     let mut energy = 0.0f32
     for i in 0u64 .. 1024 {
@@ -143,7 +143,7 @@ fn pitch_lag(st: CeltState, mut s: Spectrum, channels: u64) -> u64 noalloc {
         for k in 0u64 .. j {
             v += a[k] * s.x[j - 1 - k]
         }
-        s.fold[j] = v
+        s.x[FOLD + j] = v
     }
     for j in 5u64 .. 1024 {
         let mut v = s.x[j]
@@ -152,10 +152,10 @@ fn pitch_lag(st: CeltState, mut s: Spectrum, channels: u64) -> u64 noalloc {
         v += a[2] * s.x[j - 3]
         v += a[3] * s.x[j - 4]
         v += a[4] * s.x[j - 5]
-        s.fold[j] = v
+        s.x[FOLD + j] = v
     }
     for i in 0u64 .. 512 {
-        s.x[i] = s.fold[2 * i]
+        s.x[i] = s.x[FOLD + 2 * i]
     }
     let mut coarse: Inline[u64, 2] = [0, 1]
     for pass in 0u64 .. 2 {
@@ -196,9 +196,9 @@ fn pitch_lag(st: CeltState, mut s: Spectrum, channels: u64) -> u64 noalloc {
                     continue
                 }
                 for j in 0u64 .. 664 {
-                    let v = s.fold[i + j]
+                    let v = s.x[FOLD + i + j]
                     energy += v * v
-                    dot += v * s.fold[360 + j]
+                    dot += v * s.x[FOLD + 360 + j]
                 }
                 s.x[i] = std.float.max_f32(-1.0, dot)
             }
@@ -252,7 +252,7 @@ fn extrapolate(
                     x += a[k] * s.x[j + 23 - k]
                 }
             }
-            s.fold[j] = x
+            s.x[FOLD + j] = x
         }
     } else {
         // Only the first len residuals contribute. Up to seven extra lanes
@@ -264,17 +264,17 @@ fn extrapolate(
                 let prev: Simd[f32, 8] = inline.lanes(s.x, j + 23 - k)
                 x = simd.add(x, simd.mul(prev, simd.splat(a[k])))
             }
-            inline.set_lanes(mut s.fold, j, x)
+            inline.set_lanes(mut s.x, FOLD + j, x)
         }
     }
     let mut first = 1.0f32
     let mut second = 1.0f32
     for j in 0u64 .. len / 2 {
-        first += s.fold[j] * s.fold[j]
-        second += s.fold[len / 2 + j] * s.fold[len / 2 + j]
+        first += s.x[FOLD + j] * s.x[FOLD + j]
+        second += s.x[FOLD + len / 2 + j] * s.x[FOLD + len / 2 + j]
     }
     for j in 0u64 .. lag {
-        s.fold[len + j] = s.x[24 + len - lag + j]
+        s.x[FOLD + len + j] = s.x[24 + len - lag + j]
     }
     for j in 0u64 .. 24 {
         s.x[j] = s.x[len + j]
@@ -293,9 +293,9 @@ fn extrapolate(
             j = 0
             amp *= decay
         }
-        let source = s.fold[len + j]
+        let source = s.x[FOLD + len + j]
         original += source * source
-        let mut v = amp * s.fold[len - lag + j]
+        let mut v = amp * s.x[FOLD + len - lag + j]
         j += 1
         v -= a[0] * s.x[i + 23]
         if !single || float.eq(v, 0.0) {
@@ -467,20 +467,17 @@ fn celt_loss(
         } else {
             0.5f32
         }
+        w.spec.seed = int.narrow(st.seed)
         for c in 0u64 .. stride {
             for i in start .. end {
                 let j = 21 * c + i
                 st.energy[j] = std.float.max_f32(st.background[j], st.energy[j] - decay)
                 let pos = 960 * c + EDGE[i] * m
                 let len = width(i) * m
-                for k in pos .. pos + len {
-                    st.seed = random(st.seed)
-                    let v: i32 = int.truncate(st.seed)
-                    w.spec.x[k] = float.from_int(v >> 20)
-                }
-                normalize(mut w.spec, pos, len, 1.0)
+                let _ = fill_band(mut w.spec, pos, len, NONE, 1, 1, 1.0)
             }
         }
+        st.seed = int.widen(w.spec.seed)
         synthesis(mut st, mut w.spec, mut w.transform, f, stride, at, mut w.output)
         st.noise = true
     } else {

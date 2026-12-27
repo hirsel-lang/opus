@@ -128,11 +128,15 @@ fn fractional_bits(total_bits: u64, width: u64) -> u64 noalloc {
 // Models supply a positive total up to 65536, and update with the interval
 // containing this frequency. The first interval absorbs the division remainder.
 pkg fn frequency(d: Decoder, total: u64) -> u64 noalloc {
-    total - order.min(total, d.value / (d.width / total) + 1)
+    total - order.min(total, quotient(d.value, quotient(d.width, total)) + 1)
 }
 
 pkg fn update(mut d: Decoder, low: u64, high: u64, total: u64) noalloc {
-    let unit = d.width / total
+    consume(mut d, quotient(d.width, total), low, high, total)
+}
+
+// The same where the caller already knows the width of one count.
+fn consume(mut d: Decoder, unit: u64, low: u64, high: u64, total: u64) noalloc {
     let skip = unit * (total - high)
     d.value -= skip
     d.width = if low == 0 {
@@ -190,12 +194,20 @@ pkg fn raw(mut d: Decoder, bits: u64) -> u64 noalloc {
     value
 }
 
+// Both sides fit in 32 bits, where the divide is shorter.
+fn quotient(a: u64, b: u64) -> u64 noalloc {
+    let x: u32 = int.narrow(a)
+    let y: u32 = int.narrow(b)
+    int.widen(x / y)
+}
+
 pkg fn uniform(mut d: Decoder, total: u64) -> u64 noalloc {
     let max_value = total - 1
     let bits = int.saturating_sub(ilog(max_value), 8)
     let symbols = (max_value >> bits) + 1
-    let high = frequency(d, symbols)
-    update(mut d, high, high + 1, symbols)
+    let unit = quotient(d.width, symbols)
+    let high = symbols - order.min(symbols, quotient(d.value, unit) + 1)
+    consume(mut d, unit, high, high + 1, symbols)
     let value = (high << bits) | raw(mut d, bits)
     if value > max_value {
         d.corrupt = true
