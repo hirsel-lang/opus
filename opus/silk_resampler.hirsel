@@ -68,39 +68,129 @@ fn stereo_mix(mut st: State, mut w: Work, n: u64, pred: Inline[i64, 2], stereo: 
         } else {
             pred[1]
         }
-        let mid = w.pcm[i + 1]
-        let sum = w.pcm[i] + 2 * mid + w.pcm[i + 2]
-        let side = w.pcm[323 + i] * 256 + ((sum * a) >> 7) + ((mid * b) >> 5)
-        w.pcm[323 + i] = sat16(round_shift(side, 8))
+        let mid = long(w.pcm[i + 1])
+        let sum = long(w.pcm[i]) + 2 * mid + long(w.pcm[i + 2])
+        let side = long(w.pcm[323 + i]) * 256 + ((sum * a) >> 7) + ((mid * b) >> 5)
+        w.pcm[323 + i] = short(sat16(round_shift(side, 8)))
     }
     st.pred = pred
     for i in 1u64 .. n + 1 {
         let mid = w.pcm[i]
         let side = w.pcm[322 + i]
-        w.pcm[i] = sat16(mid + side)
-        w.pcm[322 + i] = sat16(mid - side)
+        w.pcm[i] = int.saturating_add(mid, side)
+        w.pcm[322 + i] = int.saturating_sub(mid, side)
     }
 }
 
-// Two cascades of three allpass sections, Q10, with 32-bit feedback.
-const ALLPASS: Inline[i64, 6] = [1746, 14986, 39083, 6854, 25769, 55542]
-
-fn upsample(mut r: Rate, sample: i64, phase: u64) -> i64 noalloc {
-    let i = phase * 3
-    let x = sample * 1024
-    let v = ((x - r.allpass[i]) * ALLPASS[i]) >> 16
-    let y = wrap(r.allpass[i] + v)
-    r.allpass[i] = wrap(x + v)
-    let w = ((y - r.allpass[i + 1]) * ALLPASS[i + 1]) >> 16
-    let z = wrap(r.allpass[i + 1] + w)
-    r.allpass[i + 1] = wrap(y + w)
-    let u = ((z - r.allpass[i + 2]) * ALLPASS[i + 2]) >> 16
-    let value = wrap(r.allpass[i + 2] + u)
-    r.allpass[i + 2] = wrap(z + u)
-    sat16(round_shift(value, 10))
+// One allpass section of the 2x cascades in Q10. The three gains of a chain
+// multiply to less than 6, so 16-bit input never fills 32 bits.
+fn section(x: i64, mut z: i64, gain: i64) -> i64 noalloc {
+    let step = int.wrapping_mul(int.wrapping_sub(x, z), gain) >> 16
+    let y = int.wrapping_add(z, step)
+    z = int.wrapping_add(x, step)
+    y
 }
 
-// All three input rates land on exact phases of the 12-phase FIR at 48 kHz.
+// Twelve outputs use up 4, 6 or 8 doubled samples, in three groups of four.
+// Per group, where each output starts reading, four bits each.
+const STARTS: Inline[u64, 9] = starts()
+
+fn starts() -> Inline[u64, 9] noalloc {
+    let mut t: Inline[u64, 9] = [0; 9]
+    for i in 0u64 .. 36 {
+        t[i / 4] |= (i % 12) * (4 + i / 12 * 2) / 12 << (4 * (i % 4))
+    }
+    t
+}
+
+// The eight taps of each of those outputs. The second half of a phase's
+// filter is the first half of the opposite phase backwards.
+const TAPS_BY_OUTPUT: Inline[i16, 288] = taps_by_output()
+
+fn taps_by_output() -> Inline[i16, 288] noalloc {
+    let mut t: Inline[i16, 288] = [0; 288]
+    for i in 0u64 .. 36 {
+        let phase = (i % 12) * (4 + i / 12 * 2) % 12
+        for k in 0u64 .. 4 {
+            t[8 * i + k] = RESAMPLER_FRAC_FIR_12[4 * phase + k]
+            t[8 * i + 7 - k] = RESAMPLER_FRAC_FIR_12[4 * (11 - phase) + k]
+        }
+    }
+    t
+}
+
+fn halve(x: Ints) -> Ints noalloc {
+    simd.wrapping_add(x, simd.splat(1)) >> 1
+}
+
+fn interpolate(
+    up: Inline[i16, 664],
+    f: Format,
+    mut output: Inline[f32, 11520],
+    at: u64,
+    stride: u64,
+) noalloc {
+    let gain: Four = simd.splat(0.000030517578125)
+    let rate = 3 * (f.khz / 4 - 2)
+    for k in 0u64 .. f.take / 4 {
+        let from = k / 3 * (f.khz / 2)
+        let row = rate + k % 3
+        let starts = STARTS[row]
+        let up0: Shorts = inline.lanes(up, from + (starts & 15))
+        let up1: Shorts = inline.lanes(up, from + ((starts >> 4) & 15))
+        let up2: Shorts = inline.lanes(up, from + ((starts >> 8) & 15))
+        let up3: Shorts = inline.lanes(up, from + (starts >> 12))
+        let a = simd.madd_i16(up0, inline.lanes(TAPS_BY_OUTPUT, 32 * row))
+        let b = simd.madd_i16(up1, inline.lanes(TAPS_BY_OUTPUT, 32 * row + 8))
+        let c = simd.madd_i16(up2, inline.lanes(TAPS_BY_OUTPUT, 32 * row + 16))
+        let d = simd.madd_i16(up3, inline.lanes(TAPS_BY_OUTPUT, 32 * row + 24))
+        let sum = halve(sums(a, b, c, d) >> 14)
+        let v = simd.mul((simd.from_int(low_ints(simd.pack_saturating(sum, sum))) : Four), gain)
+        if stride == 1 {
+            inline.set_lanes(mut output, at + 4 * k, v)
+        } else {
+            output[at + 8 * k] = simd.extract(v, 0)
+            output[at + 8 * k + 2] = simd.extract(v, 1)
+            output[at + 8 * k + 4] = simd.extract(v, 2)
+            output[at + 8 * k + 6] = simd.extract(v, 3)
+        }
+    }
+}
+
+// Double the rate with two chains of allpass sections.
+fn upsample(mut r: Rate, mut w: Work, base: u64, n: u64, delay: u64) noalloc {
+    let mut z0: i64 = int.widen(r.allpass[0])
+    let mut z1: i64 = int.widen(r.allpass[1])
+    let mut z2: i64 = int.widen(r.allpass[2])
+    let mut z3: i64 = int.widen(r.allpass[3])
+    let mut z4: i64 = int.widen(r.allpass[4])
+    let mut z5: i64 = int.widen(r.allpass[5])
+    for i in 0u64 .. n {
+        let x = long(
+            if i < delay {
+                r.delay[i]
+            } else {
+                w.pcm[base + 1 + i - delay]
+            },
+        )
+            << 10
+        let a = section(x, mut z0, 1746)
+        let b = section(a, mut z1, 14986)
+        w.pitch[2 * i] = int.truncate(section(b, mut z2, 39083))
+        let c = section(x, mut z3, 6854)
+        let d = section(c, mut z4, 25769)
+        w.pitch[2 * i + 1] = int.truncate(section(d, mut z5, 55542))
+    }
+    r.allpass[0] = int.truncate(z0)
+    r.allpass[1] = int.truncate(z1)
+    r.allpass[2] = int.truncate(z2)
+    r.allpass[3] = int.truncate(z3)
+    r.allpass[4] = int.truncate(z4)
+    r.allpass[5] = int.truncate(z5)
+}
+
+// The pitch history is idle until the next synthesis, so it carries the
+// doubled samples until they are rounded behind the last eight.
 fn resample(
     mut r: Rate,
     mut w: Work,
@@ -117,87 +207,19 @@ fn resample(
     } else {
         7u64
     }
-    for i in 0u64 .. 8 {
-        w.up[i] = r.fir[i]
-    }
-    for i in 0u64 .. f.n {
-        let x = if i < delay {
-            r.delay[i]
-        } else {
-            w.pcm[base + 1 + i - delay]
-        }
-        w.up[8 + 2 * i] = upsample(mut r, x, 0)
-        w.up[9 + 2 * i] = upsample(mut r, x, 1)
+    upsample(mut r, mut w, base, f.n, delay)
+    let fir: Shorts = inline.lanes(r.fir, 0)
+    inline.set_lanes(mut w.up, 0, fir)
+    for k in 0u64 .. f.n / 4 {
+        let low: Ints = inline.lanes(w.pitch, 8 * k)
+        let high: Ints = inline.lanes(w.pitch, 8 * k + 4)
+        let both: Shorts = simd.pack_saturating(halve(low >> 9), halve(high >> 9))
+        inline.set_lanes(mut w.up, 8 + 8 * k, both)
     }
     for i in 0u64 .. delay {
         r.delay[i] = w.pcm[base + 1 + f.n - delay + i]
     }
-    for i in 0u64 .. 8 {
-        r.fir[i] = w.up[2 * f.n + i]
-    }
-    // Three 48 kHz samples for each 16 kHz input. Adjacent outputs
-    // use phases 0, 8 and 4 and share a nine-sample window.
-    if f.khz == 16 {
-        for k in 0u64 .. f.take / 3 {
-            let j = 2 * k
-            let pos = at + 3 * k * stride
-            let x0 = w.up[j + 0]
-            let x1 = w.up[j + 1]
-            let x2 = w.up[j + 2]
-            let x3 = w.up[j + 3]
-            let x4 = w.up[j + 4]
-            let x5 = w.up[j + 5]
-            let x6 = w.up[j + 6]
-            let x7 = w.up[j + 7]
-            let x8 = w.up[j + 8]
-            let sum0 = x0 * RESAMPLER_FRAC_FIR_12[0]
-                + x1 * RESAMPLER_FRAC_FIR_12[1]
-                + x2 * RESAMPLER_FRAC_FIR_12[2]
-                + x3 * RESAMPLER_FRAC_FIR_12[3]
-                + x4 * RESAMPLER_FRAC_FIR_12[47]
-                + x5 * RESAMPLER_FRAC_FIR_12[46]
-                + x6 * RESAMPLER_FRAC_FIR_12[45]
-                + x7 * RESAMPLER_FRAC_FIR_12[44]
-            let scaled0: f32 = float.from_int(sat16(round_shift(wrap(sum0), 15)))
-            output[pos + 0 * stride] = scaled0 * 0.000030517578125
-            let sum1 = x0 * RESAMPLER_FRAC_FIR_12[32]
-                + x1 * RESAMPLER_FRAC_FIR_12[33]
-                + x2 * RESAMPLER_FRAC_FIR_12[34]
-                + x3 * RESAMPLER_FRAC_FIR_12[35]
-                + x4 * RESAMPLER_FRAC_FIR_12[15]
-                + x5 * RESAMPLER_FRAC_FIR_12[14]
-                + x6 * RESAMPLER_FRAC_FIR_12[13]
-                + x7 * RESAMPLER_FRAC_FIR_12[12]
-            let scaled1: f32 = float.from_int(sat16(round_shift(wrap(sum1), 15)))
-            output[pos + 1 * stride] = scaled1 * 0.000030517578125
-            let sum2 = x1 * RESAMPLER_FRAC_FIR_12[16]
-                + x2 * RESAMPLER_FRAC_FIR_12[17]
-                + x3 * RESAMPLER_FRAC_FIR_12[18]
-                + x4 * RESAMPLER_FRAC_FIR_12[19]
-                + x5 * RESAMPLER_FRAC_FIR_12[31]
-                + x6 * RESAMPLER_FRAC_FIR_12[30]
-                + x7 * RESAMPLER_FRAC_FIR_12[29]
-                + x8 * RESAMPLER_FRAC_FIR_12[28]
-            let scaled2: f32 = float.from_int(sat16(round_shift(wrap(sum2), 15)))
-            output[pos + 2 * stride] = scaled2 * 0.000030517578125
-        }
-        return
-    }
-    for i in 0u64 .. f.take {
-        let pos = i * (f.khz / 2)
-        let j = pos / 12
-        let phase = pos % 12
-        let a = 4 * phase
-        let b = 44 - a
-        let sum = w.up[j] * RESAMPLER_FRAC_FIR_12[a]
-            + w.up[j + 1] * RESAMPLER_FRAC_FIR_12[a + 1]
-            + w.up[j + 2] * RESAMPLER_FRAC_FIR_12[a + 2]
-            + w.up[j + 3] * RESAMPLER_FRAC_FIR_12[a + 3]
-            + w.up[j + 4] * RESAMPLER_FRAC_FIR_12[b + 3]
-            + w.up[j + 5] * RESAMPLER_FRAC_FIR_12[b + 2]
-            + w.up[j + 6] * RESAMPLER_FRAC_FIR_12[b + 1]
-            + w.up[j + 7] * RESAMPLER_FRAC_FIR_12[b]
-        let scaled: f32 = float.from_int(sat16(round_shift(wrap(sum), 15)))
-        output[at + i * stride] = scaled / 32768.0
-    }
+    let last: Shorts = inline.lanes(w.up, 2 * f.n)
+    inline.set_lanes(mut r.fir, 0, last)
+    interpolate(w.up, f, mut output, at, stride)
 }

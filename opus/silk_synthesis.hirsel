@@ -53,21 +53,60 @@ fn gain(mut ch: Channel, code: i64, absolute: bool) -> i64 noalloc {
     base + (base >> 7) * (frac + ((frac * (128 - frac) * (-174)) >> 16))
 }
 
+const OFFSETS: Inline[i32, 4] = [1600, 3840, 512, 1600]
+
 fn unpack_excitation(mut w: Work, p: Parameters, n: u64) noalloc {
-    let offsets: Inline[i64, 4] = [100, 240, 32, 100]
-    let offset = offsets[2 * (p.kind / 2) + p.offset] * 16
-    let mut seed = p.seed
+    let shift = OFFSETS[2 * (p.kind / 2) + p.offset]
+    let mut seed: i32 = int.truncate(p.seed)
     for i in 0u64 .. n {
-        let pulse = w.excitation[i]
-        seed = wrap(907633515 + 196314165 * seed)
-        let val = pulse * 16384 - int.signum(pulse) * 1280 + offset
-        w.excitation[i] = if seed < 0 {
-            -val
-        } else {
-            val
-        }
-        seed = wrap(seed + pulse)
+        seed = int.wrapping_add(int.wrapping_mul(seed, 196314165), 907633515)
+        w.residual[i] = seed
+        seed = int.wrapping_add(seed, w.excitation[i])
     }
+    let offset: Eights = simd.splat(shift)
+    let zero: Eights = simd.splat(0)
+    for b in 0u64 .. n / 8 {
+        let pulse: Eights = inline.lanes(w.excitation, 8 * b)
+        let sign = simd.wrapping_sub(pulse >> 31, simd.wrapping_sub(zero, pulse) >> 31)
+        let dead = simd.wrapping_add(sign << 10, sign << 8)
+        let value = simd.wrapping_add(simd.wrapping_sub(pulse << 14, dead), offset)
+        let flip = (inline.lanes(w.residual, 8 * b) : Eights) >> 31
+        inline.set_lanes(mut w.excitation, 8 * b, simd.wrapping_sub(value ^ flip, flip))
+    }
+}
+
+// The low 32 bits of x * factor >> 16 for any 32-bit factor.
+fn scaled(x: Ints, high: Ints, low: Ints) -> Ints noalloc {
+    let mask: Ints = simd.splat(65535)
+    let whole = simd.wrapping_add(simd.wrapping_mul(x, high), simd.wrapping_mul(x >> 16, low))
+    simd.wrapping_add(whole, (simd.wrapping_mul(x & mask, low) >> 16) & mask)
+}
+
+fn high_half(factor: i64) -> Ints noalloc {
+    let v: i32 = int.truncate(factor >> 16)
+    simd.splat(v)
+}
+
+fn low_half(factor: i64) -> Ints noalloc {
+    let v: i32 = int.truncate(factor & 65535)
+    simd.splat(v)
+}
+
+// Add the lanes of each row, one sum per row.
+fn sums(a: Ints, b: Ints, c: Ints, d: Ints) -> Ints noalloc {
+    let e: Ints = simd.shuffle(a, b, [0, 4, 1, 5])
+    let f: Ints = simd.shuffle(a, b, [2, 6, 3, 7])
+    let g: Ints = simd.shuffle(c, d, [0, 4, 1, 5])
+    let h: Ints = simd.shuffle(c, d, [2, 6, 3, 7])
+    let ab = simd.wrapping_add(e, f)
+    let cd = simd.wrapping_add(g, h)
+    let low: Ints = simd.shuffle(ab, cd, [0, 1, 4, 5])
+    let high: Ints = simd.shuffle(ab, cd, [2, 3, 6, 7])
+    simd.wrapping_add(low, high)
+}
+
+fn dotted(old: Shorts, new: Shorts, far: Shorts, near: Shorts) -> Ints noalloc {
+    simd.wrapping_add(simd.madd_i16(old, far), simd.madd_i16(new, near))
 }
 
 // History spans 20 ms. Even the longest lag (18 ms) leaves space for
@@ -84,22 +123,267 @@ fn rewhiten(
     inv: i64,
 ) noalloc {
     // The resampler is idle until both channels finish. Lay out the
-    // requested window contiguously so each tap needs only one load.
+    // window contiguously behind 16 samples that only zero taps can read.
     let first = mem + start - lag - 2
-    for i in first - n .. mem + start {
-        w.up[i] = if i < mem {
-            ch.samples[i]
-        } else {
-            w.pcm[base + 2 + i - mem]
-        }
+    for i in int.saturating_sub(first, 16u64) / 8 .. mem / 8 {
+        let v: Shorts = inline.lanes(ch.samples, 8 * i)
+        inline.set_lanes(mut w.up, 16 + 8 * i, v)
     }
-    for j in first .. mem + start {
-        let mut acc = w.up[j] * 4096
-        for k in 0u64 .. n {
-            acc -= w.up[j - 1 - k] * a[k]
+    for i in 0u64 .. start / 8 {
+        let v: Shorts = inline.lanes(w.pcm, base + 2 + 8 * i)
+        inline.set_lanes(mut w.up, 16 + mem + 8 * i, v)
+    }
+    let mut taps: Inline[i16, 16] = [0; 16]
+    for k in 0u64 .. n {
+        taps[15 - k] = short(a[k])
+    }
+    let far: Shorts = inline.lanes(taps, 0)
+    let near: Shorts = inline.lanes(taps, 8)
+    let high = high_half(inv)
+    let low = low_half(inv)
+    for b in 0u64 .. (lag + 9) / 8 {
+        let j = first + 8 * b
+        let r0 = dotted(inline.lanes(w.up, j), inline.lanes(w.up, j + 8), far, near)
+        let r1 = dotted(inline.lanes(w.up, j + 1), inline.lanes(w.up, j + 9), far, near)
+        let r2 = dotted(inline.lanes(w.up, j + 2), inline.lanes(w.up, j + 10), far, near)
+        let r3 = dotted(inline.lanes(w.up, j + 3), inline.lanes(w.up, j + 11), far, near)
+        let r4 = dotted(inline.lanes(w.up, j + 4), inline.lanes(w.up, j + 12), far, near)
+        let r5 = dotted(inline.lanes(w.up, j + 5), inline.lanes(w.up, j + 13), far, near)
+        let r6 = dotted(inline.lanes(w.up, j + 6), inline.lanes(w.up, j + 14), far, near)
+        let r7 = dotted(inline.lanes(w.up, j + 7), inline.lanes(w.up, j + 15), far, near)
+        let c = sums(r0, r1, r2, r3)
+        let d = sums(r4, r5, r6, r7)
+        inline.set_lanes(mut w.pitch, j, c)
+        inline.set_lanes(mut w.pitch, j + 4, d)
+    }
+    for b in 0u64 .. (lag + 9) / 8 {
+        let j = first + 8 * b
+        let x: Shorts = inline.lanes(w.up, 16 + j)
+        let c = residue(low_ints(x), inline.lanes(w.pitch, j))
+        let d = residue(high_ints(x), inline.lanes(w.pitch, j + 4))
+        let short: Shorts = simd.pack_saturating(c, d)
+        inline.set_lanes(mut w.pitch, j, scaled(low_ints(short), high, low))
+        inline.set_lanes(mut w.pitch, j + 4, scaled(high_ints(short), high, low))
+    }
+}
+
+// Q12 to Q0 with rounding, where adding the half first could overflow.
+fn residue(x: Ints, sum: Ints) -> Ints noalloc {
+    halve(simd.wrapping_sub(x << 12, sum) >> 11)
+}
+
+fn low_ints(x: Shorts) -> Ints noalloc {
+    let twice: Shorts = simd.shuffle(x, x, [0, 0, 1, 1, 2, 2, 3, 3])
+    (simd.cast(twice) : Ints) >> 16
+}
+
+fn high_ints(x: Shorts) -> Ints noalloc {
+    let twice: Shorts = simd.shuffle(x, x, [4, 4, 5, 5, 6, 6, 7, 7])
+    (simd.cast(twice) : Ints) >> 16
+}
+
+// One tap of a filter with 16-bit coefficients over 32-bit samples, x * tap >> 16.
+fn tapped(x: Eights, tap: Eights) -> Eights noalloc {
+    let mask: Eights = simd.splat(65535)
+    simd.wrapping_add(
+        simd.madd_i16((simd.cast(x) : Sixteens), (simd.cast(tap << 16) : Sixteens)),
+        simd.wrapping_mul(x & mask, tap) >> 16,
+    )
+}
+
+// Add the pitch prediction to one subframe's excitation. The shortest lag
+// is 16 samples, so eight samples never read each other.
+fn voice(mut w: Work, at: u64, start: u64, len: u64, lag: u64, taps: Inline[i32, 5]) noalloc {
+    let t0: Eights = simd.splat(taps[0])
+    let t1: Eights = simd.splat(taps[1])
+    let t2: Eights = simd.splat(taps[2])
+    let t3: Eights = simd.splat(taps[3])
+    let t4: Eights = simd.splat(taps[4])
+    let two: Eights = simd.splat(2)
+    for b in 0u64 .. (len + 7) / 8 {
+        let j = at + 8 * b
+        let from = j - lag - 2
+        let a = tapped(inline.lanes(w.pitch, from + 4), t0)
+        let c = tapped(inline.lanes(w.pitch, from + 3), t1)
+        let d = tapped(inline.lanes(w.pitch, from + 2), t2)
+        let e = tapped(inline.lanes(w.pitch, from + 1), t3)
+        let f = tapped(inline.lanes(w.pitch, from), t4)
+        let sum = simd.wrapping_add(
+            simd.wrapping_add(simd.wrapping_add(a, c), simd.wrapping_add(d, e)),
+            simd.wrapping_add(f, two),
+        )
+        let residual = simd.wrapping_add(sum << 1, inline.lanes(w.excitation, start + 8 * b))
+        inline.set_lanes(mut w.residual, start + 8 * b, residual)
+        inline.set_lanes(mut w.pitch, j, residual << 1)
+    }
+}
+
+// tap * x >> 16 in four lanes. The low half of x is signed, so u holds its
+// high half as a pair with the carry.
+fn pushed(u: Ints, v: Ints, both: Shorts, low: Shorts) -> Ints noalloc {
+    let whole = simd.madd_i16((simd.cast(u) : Shorts), both)
+    simd.wrapping_add(whole, simd.madd_i16((simd.cast(v) : Shorts), low) >> 16)
+}
+
+// One output from the taps' sum in Q10 and the excitation in Q14.
+fn finished(sum: i32, near: i64, residual: i32) -> i64 noalloc {
+    let far: i64 = int.widen(sum)
+    let drive: i64 = int.widen(residual)
+    sat32(int.wrapping_add(drive, sat32(wrap(int.wrapping_add(far, near)) << 4)))
+}
+
+fn near_tap(x: i64, tap: i64) -> i64 noalloc {
+    int.wrapping_mul(x, tap) >> 16
+}
+
+// Run the all-pole filter over w.residual into w.state, four samples at a
+// time. Finished samples are pushed into running sums for the next 16
+// outputs, so only taps inside a group of four are left to add one by one.
+fn shape(mut w: Work, a: Inline[i64, 16], order: u64, start: u64, len: u64) noalloc {
+    for i in 0u64 .. 16 {
+        let tap = if i < order {
+            short(a[i])
+        } else {
+            0
         }
-        let residual = sat16(round_shift(wrap(acc), 12))
-        w.pitch[j] = (residual * inv) >> 16
+        w.both[2 * i] = tap
+        w.both[2 * i + 1] = tap
+        w.lower[2 * i] = tap
+    }
+    let bias: i32 = int.truncate(si(order / 2))
+    let half: Ints = simd.splat(bias)
+    let zero: Ints = simd.splat(0)
+    let one: Ints = simd.splat(1)
+    let upper: Ints = simd.splat(-65536)
+    let mut sum0 = zero
+    let mut sum1 = zero
+    let mut sum2 = zero
+    let mut sum3 = zero
+    let mut sum: Inline[i32, 4] = [0; 4]
+    let mut four: Inline[i32, 4] = [0; 4]
+    let first = a[0]
+    let second = a[1]
+    let third = a[2]
+    for b in 0u64 .. 4 + len / 4 {
+        let at = start + 4 * b
+        let given: Ints = if b < 4 {
+            inline.lanes(w.state, at)
+        } else {
+            inline.lanes(w.residual, at - 16)
+        }
+        inline.set_lanes(mut four, 0, given)
+        let mut x0: i64 = int.widen(four[0])
+        let mut x1: i64 = int.widen(four[1])
+        let mut x2: i64 = int.widen(four[2])
+        let mut x3: i64 = int.widen(four[3])
+        if b >= 4 {
+            inline.set_lanes(mut sum, 0, simd.wrapping_add(sum0, half))
+            x0 = finished(sum[0], 0, four[0])
+            x1 = finished(sum[1], near_tap(x0, first), four[1])
+            x2 = finished(
+                sum[2],
+                int.wrapping_add(near_tap(x1, first), near_tap(x0, second)),
+                four[2],
+            )
+            let near = int.wrapping_add(near_tap(x2, first), near_tap(x1, second))
+            x3 = finished(sum[3], int.wrapping_add(near, near_tap(x0, third)), four[3])
+            w.state[at] = int.truncate(x0)
+            w.state[at + 1] = int.truncate(x1)
+            w.state[at + 2] = int.truncate(x2)
+            w.state[at + 3] = int.truncate(x3)
+        }
+        let t0: i32 = int.truncate(x0)
+        let v0: Ints = simd.splat(t0)
+        let u0 = (v0 & upper) | ((v0 >> 15) & one)
+        sum0 = simd.wrapping_add(
+            sum1,
+            pushed(u0, v0, inline.lanes(w.both, 6), inline.lanes(w.lower, 6)),
+        )
+        sum1 = simd.wrapping_add(
+            sum2,
+            pushed(u0, v0, inline.lanes(w.both, 14), inline.lanes(w.lower, 14)),
+        )
+        sum2 = simd.wrapping_add(
+            sum3,
+            pushed(u0, v0, inline.lanes(w.both, 22), inline.lanes(w.lower, 22)),
+        )
+        sum3 = simd.wrapping_add(
+            zero,
+            pushed(u0, v0, inline.lanes(w.both, 30), inline.lanes(w.lower, 30)),
+        )
+        let t1: i32 = int.truncate(x1)
+        let v1: Ints = simd.splat(t1)
+        let u1 = (v1 & upper) | ((v1 >> 15) & one)
+        sum0 = simd.wrapping_add(
+            sum0,
+            pushed(u1, v1, inline.lanes(w.both, 4), inline.lanes(w.lower, 4)),
+        )
+        sum1 = simd.wrapping_add(
+            sum1,
+            pushed(u1, v1, inline.lanes(w.both, 12), inline.lanes(w.lower, 12)),
+        )
+        sum2 = simd.wrapping_add(
+            sum2,
+            pushed(u1, v1, inline.lanes(w.both, 20), inline.lanes(w.lower, 20)),
+        )
+        sum3 = simd.wrapping_add(
+            sum3,
+            pushed(u1, v1, inline.lanes(w.both, 28), inline.lanes(w.lower, 28)),
+        )
+        let t2: i32 = int.truncate(x2)
+        let v2: Ints = simd.splat(t2)
+        let u2 = (v2 & upper) | ((v2 >> 15) & one)
+        sum0 = simd.wrapping_add(
+            sum0,
+            pushed(u2, v2, inline.lanes(w.both, 2), inline.lanes(w.lower, 2)),
+        )
+        sum1 = simd.wrapping_add(
+            sum1,
+            pushed(u2, v2, inline.lanes(w.both, 10), inline.lanes(w.lower, 10)),
+        )
+        sum2 = simd.wrapping_add(
+            sum2,
+            pushed(u2, v2, inline.lanes(w.both, 18), inline.lanes(w.lower, 18)),
+        )
+        sum3 = simd.wrapping_add(
+            sum3,
+            pushed(u2, v2, inline.lanes(w.both, 26), inline.lanes(w.lower, 26)),
+        )
+        let t3: i32 = int.truncate(x3)
+        let v3: Ints = simd.splat(t3)
+        let u3 = (v3 & upper) | ((v3 >> 15) & one)
+        sum0 = simd.wrapping_add(
+            sum0,
+            pushed(u3, v3, inline.lanes(w.both, 0), inline.lanes(w.lower, 0)),
+        )
+        sum1 = simd.wrapping_add(
+            sum1,
+            pushed(u3, v3, inline.lanes(w.both, 8), inline.lanes(w.lower, 8)),
+        )
+        sum2 = simd.wrapping_add(
+            sum2,
+            pushed(u3, v3, inline.lanes(w.both, 16), inline.lanes(w.lower, 16)),
+        )
+        sum3 = simd.wrapping_add(
+            sum3,
+            pushed(u3, v3, inline.lanes(w.both, 24), inline.lanes(w.lower, 24)),
+        )
+    }
+}
+
+// Apply a Q10 gain to eight filtered samples.
+fn voiced_samples(w: Work, at: u64, high: Ints, low: Ints) -> Shorts noalloc {
+    let a = scaled(inline.lanes(w.state, 16 + at), high, low)
+    let b = scaled(inline.lanes(w.state, 20 + at), high, low)
+    simd.pack_saturating(halve(a >> 7), halve(b >> 7))
+}
+
+fn emit(mut w: Work, base: u64, start: u64, len: u64, gain: i64) noalloc {
+    let high = high_half(gain)
+    let low = low_half(gain)
+    for b in 0u64 .. (len + 7) / 8 {
+        let at = start + 8 * b
+        inline.set_lanes(mut w.pcm, base + 2 + at, voiced_samples(w, at, high, low))
     }
 }
 
@@ -132,9 +416,11 @@ fn synth(
     ch.first = false
     let len = f.khz * 5
     let mem = f.khz * 20
-    let mut lpc_mem = ch.lpc
+    for j in 0u64 .. 16 {
+        w.state[j] = ch.lpc[j]
+    }
     for k in 0u64 .. f.subframes {
-        if k == 2 {
+        if k == 2 && interp {
             a = last
         }
         let start = k * len
@@ -152,9 +438,12 @@ fn synth(
         }
         gains[k] = g
         ch.gain = g
+        let high = high_half(adj)
+        let low = low_half(adj)
         if adj != 65536 {
-            for j in 0u64 .. 16 {
-                lpc_mem[j] = wrap((adj * lpc_mem[j]) >> 16)
+            for j in 0u64 .. 4 {
+                let x: Ints = inline.lanes(w.state, start + 4 * j)
+                inline.set_lanes(mut w.state, start + 4 * j, scaled(x, high, low))
             }
         }
         if p.kind == 2 || bridge {
@@ -165,51 +454,42 @@ fn synth(
                 }
                 rewhiten(ch, mut w, base, mem, start, lag, a, f.order, inv)
             } else if adj != 65536 {
-                for j in mem + start - lag - 2 .. mem + start {
-                    w.pitch[j] = wrap((w.pitch[j] * adj) >> 16)
+                let from = mem + start - lag - 2
+                for j in 0u64 .. (lag + 5) / 4 {
+                    let x: Ints = inline.lanes(w.pitch, from + 4 * j)
+                    inline.set_lanes(mut w.pitch, from + 4 * j, scaled(x, high, low))
                 }
             }
-        }
-        for j in start .. start + len {
-            let mut residual = w.excitation[j]
-            if p.kind == 2 || bridge {
-                let mut long = 2i64
+            let mut taps: Inline[i32, 5] = [0, 0, 4096, 0, 0]
+            if !bridge {
                 for tap in 0u64 .. 5 {
-                    let coeff = if bridge {
-                        if tap == 2 {
-                            4096i64
-                        } else {
-                            0i64
-                        }
-                    } else {
-                        p.taps[5 * k + tap]
-                    }
-                    long += (w.pitch[mem + j - lag + 2 - tap] * coeff) >> 16
+                    taps[tap] = int.truncate(p.taps[5 * k + tap])
                 }
-                residual = wrap(residual + long * 2)
-                w.pitch[mem + j] = wrap(2 * residual)
             }
-            let mut short = si(f.order / 2)
-            for i in 0u64 .. f.order {
-                short += (lpc_mem[(j + 15 - i) % 16] * a[i]) >> 16
+            voice(mut w, mem + start, start, len, lag, taps)
+        } else {
+            for j in 0u64 .. (len + 7) / 8 {
+                let x: Eights = inline.lanes(w.excitation, start + 8 * j)
+                inline.set_lanes(mut w.residual, start + 8 * j, x)
             }
-            let sample = sat32(residual + sat32(wrap(short) * 16))
-            lpc_mem[j % 16] = sample
-            w.pcm[base + 2 + j] = sat16(round_shift(wrap((sample * (g >> 6)) >> 16), 8))
         }
+        shape(mut w, a, f.order, start, len)
+        emit(mut w, base, start, len, g >> 6)
     }
     for j in 0u64 .. 16 {
-        ch.lpc[j] = lpc_mem[(j + f.n) % 16]
+        ch.lpc[j] = w.state[f.n + j]
     }
     save_history(mut ch, w, base, mem, f.n)
     remember(mut ch.loss, mut w, p, f, base, last, gains)
 }
 
 fn save_history(mut ch: Channel, w: Work, base: u64, mem: u64, n: u64) noalloc {
-    for j in 0u64 .. mem - n {
-        ch.samples[j] = ch.samples[j + n]
+    for j in 0u64 .. (mem - n) / 8 {
+        let v: Shorts = inline.lanes(ch.samples, n + 8 * j)
+        inline.set_lanes(mut ch.samples, 8 * j, v)
     }
-    for j in 0u64 .. n {
-        ch.samples[mem - n + j] = w.pcm[base + 2 + j]
+    for j in 0u64 .. n / 8 {
+        let v: Shorts = inline.lanes(w.pcm, base + 2 + 8 * j)
+        inline.set_lanes(mut ch.samples, mem - n + 8 * j, v)
     }
 }

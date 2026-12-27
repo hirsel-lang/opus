@@ -100,7 +100,7 @@ const SHELL_CODE_TABLE3_CDF: u64 = 1249
 const SIGN_CDF: u64 = 1401
 
 const ICDF: Inline[
-    u64,
+    u8,
     1443,
 ] = [
     179,
@@ -4374,7 +4374,7 @@ const LSFCOSTAB_FIX_Q12: Inline[
 ]
 
 const RESAMPLER_FRAC_FIR_12: Inline[
-    i64,
+    i16,
     48,
 ] = [
     189,

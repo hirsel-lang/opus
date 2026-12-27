@@ -178,6 +178,39 @@ pkg fn icdf(mut d: Decoder, table: Bytes, bits: u64) -> u64 noalloc {
     0
 }
 
+// Read one symbol of a model that starts at base and ends with a zero.
+pkg fn symbol(mut d: Decoder, models: Inline[u8, 1443], base: u64) -> u64 noalloc {
+    let unit = d.width >> 8
+    let mut upper = d.width
+    let mut i = base
+    loop {
+        let probability: u64 = int.widen(models[i])
+        let lower = unit * probability
+        if d.value >= lower {
+            d.value -= lower
+            d.width = upper - lower
+            normalize(mut d)
+            return i - base
+        }
+        upper = lower
+        i += 1
+    }
+}
+
+// Read one of two symbols, where probability of 256 goes to false.
+pkg fn choice(mut d: Decoder, probability: u64) -> bool noalloc {
+    let lower = (d.width >> 8) * probability
+    let first = d.value >= lower
+    if first {
+        d.value -= lower
+        d.width -= lower
+    } else {
+        d.width = lower
+    }
+    normalize(mut d)
+    first
+}
+
 pkg fn raw(mut d: Decoder, bits: u64) -> u64 noalloc {
     while d.available < bits {
         if d.back != 0 {

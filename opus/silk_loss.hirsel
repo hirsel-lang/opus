@@ -32,15 +32,15 @@ type Loss {
     seed: i64,
     random: i64,
     a: Inline[i64, 16],
-    excitation: Inline[i64, 320],
+    excitation: Inline[i32, 320],
     prev: i64,
     gain: i64,
     size: u64,
     energy: i64,
     shift: i64,
-    noise: Inline[i64, 320],
+    noise: Inline[i32, 320],
     shape: Inline[i64, 16],
-    memory: Inline[i64, 16],
+    memory: Inline[i32, 16],
     level: i64,
     noise_seed: i64
 }
@@ -103,8 +103,8 @@ fn energy(w: Work, base: u64, n: u64) -> Power noalloc {
     let mut sum = si(n)
     for pass in 0u64 .. 2 {
         for j in 0u64 .. n / 2 {
-            let a = w.pcm[base + 2 + 2 * j]
-            let b = w.pcm[base + 3 + 2 * j]
+            let a = long(w.pcm[base + 2 + 2 * j])
+            let b = long(w.pcm[base + 3 + 2 * j])
             sum += (a * a + b * b) >> shift
         }
         if pass == 0 {
@@ -157,8 +157,9 @@ fn remember(
     l.prev = gains[f.subframes - 2]
     l.gain = gains[f.subframes - 1]
     l.size = f.n
-    for i in 0u64 .. f.n {
-        l.excitation[i] = w.excitation[i]
+    for i in 0u64 .. f.n / 8 {
+        let v: Eights = inline.lanes(w.excitation, 8 * i)
+        inline.set_lanes(mut l.excitation, 8 * i, v)
     }
     if l.shape[0] == 0 {
         for i in 0u64 .. f.order {
@@ -198,7 +199,7 @@ fn remember(
             let mut g = root((prior << z) / order.max(1i64, now >> order.max(0i64, 24 - z))) * 16
             let slope = 4 * ((65536 - g) / si(f.n))
             for j in 0u64 .. f.n {
-                w.pcm[base + 2 + j] = (g * w.pcm[base + 2 + j]) >> 16
+                w.pcm[base + 2 + j] = short((g * long(w.pcm[base + 2 + j])) >> 16)
                 g += slope
                 if g > 65536 {
                     break
@@ -207,19 +208,6 @@ fn remember(
         }
     }
     l.missing = false
-}
-
-fn predict(mut memory: Inline[i64, 16], a: Inline[i64, 16], n: u64, exc: i64) -> i64 noalloc {
-    let mut sum = si(n / 2)
-    for j in 0u64 .. n {
-        sum += (memory[15 - j] * a[j]) >> 16
-    }
-    let value = sat32(exc + sat32(wrap(sum) * 16))
-    for j in 0u64 .. 15 {
-        memory[j] = memory[j + 1]
-    }
-    memory[15] = value
-    value
 }
 
 fn comfort(mut l: Loss, mut w: Work, f: Format, base: u64) noalloc {
@@ -236,10 +224,25 @@ fn comfort(mut l: Loss, mut w: Work, f: Format, base: u64) noalloc {
     }
     for j in 0u64 .. f.n {
         l.noise_seed = wrap(907633515 + 196314165 * l.noise_seed)
-        let idx = ui((l.noise_seed >> 24) & mask)
-        let x = predict(mut l.memory, a, f.order, l.noise[idx])
-        let v = sat16(round_shift(wrap((x * gain) >> 16), 8))
-        w.pcm[base + 2 + j] = sat16(w.pcm[base + 2 + j] + v)
+        w.residual[j] = l.noise[ui((l.noise_seed >> 24) & mask)]
+    }
+    for j in 0u64 .. 16 {
+        w.state[j] = l.memory[j]
+    }
+    shape(mut w, a, f.order, 0, f.n)
+    for j in 0u64 .. 16 {
+        l.memory[j] = w.state[f.n + j]
+    }
+    let high = high_half(gain)
+    let low = low_half(gain)
+    for j in 0u64 .. f.n / 8 {
+        let at = base + 2 + 8 * j
+        let v: Shorts = inline.lanes(w.pcm, at)
+        let noise = voiced_samples(w, 8 * j, high, low)
+        let a = simd.wrapping_add(low_ints(v), low_ints(noise))
+        let b = simd.wrapping_add(high_ints(v), high_ints(noise))
+        let sum: Shorts = simd.pack_saturating(a, b)
+        inline.set_lanes(mut w.pcm, at, sum)
     }
     let power = energy(w, base, f.n)
     l.energy = power.sum
@@ -261,7 +264,7 @@ fn conceal_channel(mut ch: Channel, mut w: Work, f: Format, base: u64) noalloc {
             l.gain
         }
         for j in 0u64 .. len {
-            let x = l.excitation[(f.subframes - 2 + k) * len + j]
+            let x: i64 = int.widen(l.excitation[(f.subframes - 2 + k) * len + j])
             let v = sat16((x * (g >> 6)) >> 24)
             power[k] += v * v
         }
@@ -309,17 +312,27 @@ fn conceal_channel(mut ch: Channel, mut w: Work, f: Format, base: u64) noalloc {
         for j in mem + k * len .. mem + (k + 1) * len {
             l.seed = wrap(907633515 + 196314165 * l.seed)
             let idx = from + ui((l.seed >> 25) & 127)
-            let tone = 2 + ((w.pitch[j - lag] * l.tap) >> 16)
-            w.pitch[j] = wrap(4 * (tone + ((l.excitation[idx] * l.random) >> 16)))
+            let past: i64 = int.widen(w.pitch[j - lag])
+            let fresh: i64 = int.widen(l.excitation[idx])
+            let tone = 2 + ((past * l.tap) >> 16)
+            w.pitch[j] = int.truncate(4 * (tone + ((fresh * l.random) >> 16)))
         }
         l.tap = (l.tap * harmonic) >> 15
         l.random = (l.random * noise) >> 15
         l.pitch = order.min(si(18 * f.khz) * 256, l.pitch + ((l.pitch * 655) >> 16))
     }
-    for j in 0u64 .. f.n {
-        let x = predict(mut ch.lpc, l.a, f.order, w.pitch[mem + j])
-        w.pcm[base + 2 + j] = sat16(round_shift(wrap((x * (l.gain >> 6)) >> 16), 8))
+    for j in 0u64 .. f.n / 8 {
+        let x: Eights = inline.lanes(w.pitch, mem + 8 * j)
+        inline.set_lanes(mut w.residual, 8 * j, x)
     }
+    for j in 0u64 .. 16 {
+        w.state[j] = ch.lpc[j]
+    }
+    shape(mut w, l.a, f.order, 0, f.n)
+    for j in 0u64 .. 16 {
+        ch.lpc[j] = w.state[f.n + j]
+    }
+    emit(mut w, base, 0, f.n, l.gain >> 6)
     save_history(mut ch, w, base, mem, f.n)
     comfort(mut l, mut w, f, base)
     l.missing = true

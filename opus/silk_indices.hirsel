@@ -24,19 +24,7 @@
 // POSSIBILITY OF SUCH DAMAGE.
 
 fn symbol(mut e: entropy.Decoder, base: u64) -> u64 noalloc {
-    let point = entropy.frequency(e, 256)
-    let mut high = 256u64
-    // Each model ends at zero. The point is always in 0..255.
-    let mut i = base
-    loop {
-        let low = 256 - ICDF[i]
-        if point < low {
-            entropy.update(mut e, 256 - high, low, 256)
-            return i - base
-        }
-        high = ICDF[i]
-        i += 1
-    }
+    entropy.symbol(mut e, ICDF, base)
 }
 
 fn pitch(
@@ -152,22 +140,50 @@ fn indices(
     p
 }
 
-fn shell(mut e: entropy.Decoder, mut w: Work, at: u64, total: u64, depth: u64) noalloc {
-    if depth == 0 {
-        w.excitation[at] = si(total)
+fn narrow(x: u64) -> i32 noalloc {
+    int.truncate(x)
+}
+
+// How many of the pulses fall in the first half of a range.
+fn halved(mut e: entropy.Decoder, table: u64, total: u64) -> u64 noalloc {
+    if total == 0 {
+        0
+    } else {
+        symbol(mut e, table + SHELL_CODE_TABLE_OFFSETS[total])
+    }
+}
+
+// Halve one block of 16 down to single values. Every first half comes before its second.
+fn shell(mut e: entropy.Decoder, mut out: Inline[i32, 336], block: u64, total: u64) noalloc {
+    let zero: Eights = simd.splat(0)
+    inline.set_lanes(mut out, block, zero)
+    inline.set_lanes(mut out, block + 8, zero)
+    if total == 0 {
         return
     }
-    let tables: Inline[
-        u64,
-        4,
-    ] = [SHELL_CODE_TABLE0_CDF, SHELL_CODE_TABLE1_CDF, SHELL_CODE_TABLE2_CDF, SHELL_CODE_TABLE3_CDF]
-    let left = if total == 0 {
-        0u64
-    } else {
-        symbol(mut e, tables[depth - 1] + SHELL_CODE_TABLE_OFFSETS[total])
+    let left8 = halved(mut e, SHELL_CODE_TABLE3_CDF, total)
+    let mut n8 = left8
+    for i in 0u64 .. 2 {
+        if n8 != 0 {
+            let left4 = halved(mut e, SHELL_CODE_TABLE2_CDF, n8)
+            let mut n4 = left4
+            for j in 0u64 .. 2 {
+                if n4 != 0 {
+                    let at = block + 8 * i + 4 * j
+                    let left2 = halved(mut e, SHELL_CODE_TABLE1_CDF, n4)
+                    let first = halved(mut e, SHELL_CODE_TABLE0_CDF, left2)
+                    let right2 = n4 - left2
+                    let third = halved(mut e, SHELL_CODE_TABLE0_CDF, right2)
+                    out[at] = narrow(first)
+                    out[at + 1] = narrow(left2 - first)
+                    out[at + 2] = narrow(third)
+                    out[at + 3] = narrow(right2 - third)
+                }
+                n4 = n8 - left4
+            }
+        }
+        n8 = total - left8
     }
-    shell(mut e, mut w, at, left, depth - 1)
-    shell(mut e, mut w, at + (1u64 << (depth - 1)), total - left, depth - 1)
 }
 
 fn excitation(mut e: entropy.Decoder, mut w: Work, p: Parameters, n: u64) noalloc {
@@ -191,28 +207,26 @@ fn excitation(mut e: entropy.Decoder, mut w: Work, p: Parameters, n: u64) noallo
         totals[b] = sum
     }
     for b in 0u64 .. blocks {
-        shell(mut e, mut w, 16 * b, totals[b], 4)
+        shell(mut e, mut w.excitation, 16 * b, totals[b])
     }
     for b in 0u64 .. blocks {
         if shifts[b] != 0 {
             for j in b * 16 .. b * 16 + 16 {
                 for bit in 0u64 .. shifts[b] {
-                    w.excitation[j] = 2 * w.excitation[j] + si(symbol(mut e, LSB_CDF))
+                    w.excitation[j] = 2 * w.excitation[j] + narrow(symbol(mut e, LSB_CDF))
                 }
             }
         }
     }
     let base = SIGN_CDF + 7 * (2 * p.kind + p.offset)
     for b in 0u64 .. blocks {
-        let split = 256 - ICDF[base + order.min(totals[b], 6u64)]
+        if totals[b] == 0 && shifts[b] == 0 {
+            continue
+        }
+        let positive: u64 = int.widen(ICDF[base + order.min(totals[b], 6u64)])
         for j in b * 16 .. b * 16 + 16 {
-            if w.excitation[j] > 0 {
-                if entropy.frequency(e, 256) < split {
-                    entropy.update(mut e, 0, split, 256)
-                    w.excitation[j] = -w.excitation[j]
-                } else {
-                    entropy.update(mut e, split, 256, 256)
-                }
+            if w.excitation[j] > 0 && entropy.choice(mut e, positive) {
+                w.excitation[j] = -w.excitation[j]
             }
         }
     }

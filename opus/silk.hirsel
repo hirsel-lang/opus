@@ -31,6 +31,14 @@ fn ui(x: i64) -> u64 noalloc {
     int.narrow(x)
 }
 
+fn long(x: i16) -> i64 noalloc {
+    int.widen(x)
+}
+
+fn short(x: i64) -> i16 noalloc {
+    int.truncate(x)
+}
+
 fn clamp(x: i64, lo: i64, hi: i64) -> i64 noalloc {
     order.max(lo, order.min(hi, x))
 }
@@ -53,9 +61,9 @@ fn round_shift(x: i64, bits: i64) -> i64 noalloc {
 }
 
 type Rate {
-    delay: Inline[i64, 7],
-    allpass: Inline[i64, 6],
-    fir: Inline[i64, 8]
+    delay: Inline[i16, 7],
+    allpass: Inline[i32, 6],
+    fir: Inline[i16, 8]
 }
 
 fn rate() -> Rate noalloc {
@@ -68,8 +76,8 @@ type Channel {
     gain_index: i64,
     gain: i64,
     nlsf: Inline[i64, 16],
-    lpc: Inline[i64, 16],
-    samples: Inline[i64, 320],
+    lpc: Inline[i32, 16],
+    samples: Inline[i16, 320],
     rate: Rate
 }
 
@@ -103,7 +111,7 @@ pkg opaque type State {
     stereo: bool,
     mid_only: bool,
     pred: Inline[i64, 2],
-    tail: Inline[i64, 4]
+    tail: Inline[i16, 4]
 }
 
 pkg fn initial() -> State noalloc {
@@ -118,17 +126,42 @@ pkg fn initial() -> State noalloc {
     )
 }
 
+type Shorts = Simd[i16, 8]
+
+type Ints = Simd[i32, 4]
+
+type Eights = Simd[i32, 8]
+
+type Four = Simd[f32, 4]
+
+type Sixteens = Simd[i16, 16]
+
 // Two channels with two lookahead samples each, one channel of pitch
-// history plus current samples, and the 2x resampler with eight FIR taps.
+// history plus current samples, the 2x resampler with eight FIR taps, and
+// the short-term filter's output after its 16 values of history, and its
+// taps as pairs (tap, tap) and (tap, 0) with room for four shifts.
 pkg opaque type Work {
-    pcm: Inline[i64, 644],
-    pitch: Inline[i64, 640],
-    up: Inline[i64, 648],
-    excitation: Inline[i64, 320]
+    pcm: Inline[i16, 648],
+    pitch: Inline[i32, 648],
+    up: Inline[i16, 664],
+    excitation: Inline[i32, 336],
+    residual: Inline[i32, 336],
+    state: Inline[i32, 336],
+    both: Inline[i16, 40],
+    lower: Inline[i16, 40]
 }
 
 pkg fn scratch() -> Work noalloc {
-    Work(pcm: [0; 644], pitch: [0; 640], up: [0; 648], excitation: [0; 320])
+    Work(
+        pcm: [0; 648],
+        pitch: [0; 648],
+        up: [0; 664],
+        excitation: [0; 336],
+        residual: [0; 336],
+        state: [0; 336],
+        both: [0; 40],
+        lower: [0; 40],
+    )
 }
 
 type Format {
