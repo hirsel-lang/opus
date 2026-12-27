@@ -80,9 +80,7 @@ pub fn decode(
     capacity(d, n, pcm)?
     let stride = 1 + flag(d.channels == Stereo)
     decode_parsed(mut d, mut work, data, stride)?
-    for j in 0u64 .. n * stride {
-        let _ = list.set(mut pcm, j, work.output[j])
-    }
+    copy_pcm(work, n * stride, mut pcm)
     Ok(n)
 }
 
@@ -128,9 +126,7 @@ pub fn conceal(
     capacity(d, samples, pcm)?
     let stride = 1 + flag(d.channels == Stereo)
     missing(mut d, mut work, samples, stride, 0)
-    for j in 0u64 .. samples * stride {
-        let _ = list.set(mut pcm, j, work.output[j])
-    }
+    copy_pcm(work, samples * stride, mut pcm)
     Ok(samples)
 }
 
@@ -147,9 +143,7 @@ pub fn recover(
     capacity(d, samples, pcm)?
     let stride = 1 + flag(d.channels == Stereo)
     recover_parsed(mut d, mut work, data, samples, stride)?
-    for j in 0u64 .. samples * stride {
-        let _ = list.set(mut pcm, j, work.output[j])
-    }
+    copy_pcm(work, samples * stride, mut pcm)
     Ok(samples)
 }
 
@@ -229,9 +223,19 @@ pub fn decode_voice(
     Ok(ENCODE_SAMPLES)
 }
 
+// Every frame has a multiple of 120 samples.
 fn write_pcm(work: Scratch, count: u64, mut pcm: Bytes) noalloc {
-    for j in 0u64 .. count {
-        list.set_word_le(mut pcm, j * 4, float.to_bits32(work.output[j]))
+    for k in 0u64 .. count / 8 {
+        let v: Eight = inline.lanes(work.output, 8 * k)
+        let raw: Simd[u8, 32] = simd.cast(simd.to_bits(v))
+        list.set_lanes(mut pcm, 32 * k, raw)
+    }
+}
+
+fn copy_pcm(work: Scratch, count: u64, mut pcm: List[f32]) noalloc {
+    for k in 0u64 .. count / 8 {
+        let v: Eight = inline.lanes(work.output, 8 * k)
+        list.set_lanes(mut pcm, 8 * k, v)
     }
 }
 

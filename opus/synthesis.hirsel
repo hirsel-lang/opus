@@ -99,6 +99,8 @@ fn postfilter(mut line: Inline[f32, 4336], at: u64, n: u64, st: Filters, next: F
 
 const SCALE: f32 = 0.000030517578125
 
+// Undo the pre-emphasis. Each sample needs the one before it, so the lanes hold the channels and
+// only the results are gathered into vectors. A mono frame fills both channels.
 fn emphasis(
     mut st: CeltState,
     n: u64,
@@ -107,21 +109,42 @@ fn emphasis(
     accumulate: bool,
     mut output: Inline[f32, 11520],
 ) noalloc {
-    for c in 0u64 .. channels {
-        let from = c * LINE + HISTORY - n
-        let mut mem = st.memory[c]
-        for i in 0u64 .. n {
-            let value = st.line[from + i] + mem
-            mem = value * 0.850006103515625
-            let pos = at + i * channels + c
-            output[pos] = if accumulate {
-                output[pos] + value * SCALE
-            } else {
-                value * SCALE
+    let left = HISTORY - n
+    let right = left + LINE * (channels - 1)
+    let wide: Four = simd.splat(SCALE)
+    let keep: Four = simd.splat(0.850006103515625)
+    let mut mem: Four = simd.from([st.memory[0], st.memory[channels - 1], 0.0, 0.0])
+    for k in 0u64 .. n / 4 {
+        let l: Four = inline.lanes(st.line, left + 4 * k)
+        let r: Four = inline.lanes(st.line, right + 4 * k)
+        let low: Four = simd.shuffle(l, r, [0, 4, 1, 5])
+        let high: Four = simd.shuffle(l, r, [2, 6, 3, 7])
+        let a = simd.add(low, mem)
+        let b = simd.add(simd.shuffle(low, low, [2, 3, 6, 7]), simd.mul(a, keep))
+        let c = simd.add(high, simd.mul(b, keep))
+        let d = simd.add(simd.shuffle(high, high, [2, 3, 6, 7]), simd.mul(c, keep))
+        mem = simd.mul(d, keep)
+        let ab: Four = simd.shuffle(a, b, [0, 1, 4, 5])
+        let cd: Four = simd.shuffle(c, d, [0, 1, 4, 5])
+        if channels == 1 {
+            let mut v = simd.mul((simd.shuffle(ab, cd, [0, 2, 4, 6]) : Four), wide)
+            if accumulate {
+                v = simd.add(v, inline.lanes(output, at + 4 * k))
             }
+            inline.set_lanes(mut output, at + 4 * k, v)
+        } else {
+            let mut v = simd.mul(ab, wide)
+            let mut w = simd.mul(cd, wide)
+            if accumulate {
+                v = simd.add(v, inline.lanes(output, at + 8 * k))
+                w = simd.add(w, inline.lanes(output, at + 8 * k + 4))
+            }
+            inline.set_lanes(mut output, at + 8 * k, v)
+            inline.set_lanes(mut output, at + 8 * k + 4, w)
         }
-        st.memory[c] = mem
     }
+    st.memory[0] = simd.extract(mem, 0)
+    st.memory[channels - 1] = simd.extract(mem, 1)
 }
 
 fn scale(mut x: Inline[f32, 1920], from: u64, to: u64, gain: f32) noalloc {
@@ -180,21 +203,24 @@ fn synthesis(
         }
         advance(mut st.line, c, n)
         let to = c * LINE + HISTORY - n
-        if f.transient {
-            for b in 0u64 .. f.m {
-                for j in 0u64 .. 120 {
-                    t.freq[b * 120 + j] = s.x[from + b + j * f.m]
+        if f.transient || f.lm == 0 {
+            for j in 0u64 .. 120 {
+                if f.m == 8 {
+                    let v: Eight = inline.lanes(s.x, from + 8 * j)
+                    inline.set_lanes(mut t.freq, 8 * j, v)
+                } else {
+                    for b in 0u64 .. f.m {
+                        t.freq[8 * j + b] = s.x[from + b + j * f.m]
+                    }
                 }
             }
-            for b in 0u64 .. f.m {
-                inverse(mut st.line, to + b * 120, mut t, 3, b)
-            }
+            inverse_short(mut st.line, to, mut t, f.m)
         } else {
             for k in 0u64 .. n / 8 {
                 let v: Eight = inline.lanes(s.x, from + 8 * k)
                 inline.set_lanes(mut t.freq, 8 * k, v)
             }
-            inverse(mut st.line, to, mut t, 3 - f.lm, 0)
+            inverse(mut st.line, to, mut t, 3 - f.lm)
         }
         if !f.lost {
             postfilter(mut st.line, to, n, st.filters, f.post)

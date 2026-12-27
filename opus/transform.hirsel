@@ -32,23 +32,27 @@ type Four = Simd[f32, 4]
 
 type Eight = Simd[f32, 8]
 
-type Wave {
-    r: Four,
-    i: Four
-}
-
-// Split real and imaginary parts. `z` and `y` hold four transforms side by side between passes.
+// Split real and imaginary parts. `z` and `y` hold eight transforms side by side between passes.
 type Transform {
     freq: Inline[f32, 960],
     re: Inline[f32, 480],
     im: Inline[f32, 480],
-    z: Inline[Wave, 120],
-    y: Inline[Wave, 120]
+    zr: Inline[f32, 480],
+    zi: Inline[f32, 480],
+    yr: Inline[f32, 480],
+    yi: Inline[f32, 480]
 }
 
 fn transform() -> Transform noalloc {
-    let zero = Wave(r: simd.splat(0.0), i: simd.splat(0.0))
-    Transform(freq: [0.0; 960], re: [0.0; 480], im: [0.0; 480], z: [zero; 120], y: [zero; 120])
+    Transform(
+        freq: [0.0; 960],
+        re: [0.0; 480],
+        im: [0.0; 480],
+        zr: [0.0; 480],
+        zi: [0.0; 480],
+        yr: [0.0; 480],
+        yi: [0.0; 480],
+    )
 }
 
 type Turns {
@@ -116,139 +120,220 @@ fn fall() -> Inline[f32, 120] noalloc {
     t
 }
 
-fn plus(a: Wave, b: Wave) -> Wave noalloc {
-    Wave(r: simd.add(a.r, b.r), i: simd.add(a.i, b.i))
+// Rotations by a third of a turn and more for each point of a 15-point transform.
+type Thirds {
+    c1: Inline[f32, 15],
+    s1: Inline[f32, 15],
+    c2: Inline[f32, 15],
+    s2: Inline[f32, 15]
 }
 
-fn minus(a: Wave, b: Wave) -> Wave noalloc {
-    Wave(r: simd.sub(a.r, b.r), i: simd.sub(a.i, b.i))
+const THIRDS: Thirds = thirds()
+
+fn thirds() -> Thirds noalloc {
+    let mut t = Thirds(c1: [0.0; 15], s1: [0.0; 15], c2: [0.0; 15], s2: [0.0; 15])
+    for k in 0u64 .. 15 {
+        t.c1[k] = COSINE[32 * k]
+        t.s1[k] = COSINE[32 * k + 120]
+        t.c2[k] = COSINE[64 * k % 480]
+        t.s2[k] = COSINE[64 * k % 480 + 120]
+    }
+    t
 }
 
-fn turn(a: Wave, c: Four, s: Four) -> Wave noalloc {
-    Wave(
-        r: simd.sub(simd.mul(c, a.r), simd.mul(s, a.i)),
-        i: simd.add(simd.mul(s, a.r), simd.mul(c, a.i)),
-    )
-}
-
-fn back(a: Wave, c: Four, s: Four) -> Wave noalloc {
-    Wave(
-        r: simd.add(simd.mul(c, a.r), simd.mul(s, a.i)),
-        i: simd.sub(simd.mul(c, a.i), simd.mul(s, a.r)),
-    )
-}
-
-fn point(t: Transform, at: u64) -> Wave noalloc {
-    Wave(r: inline.lanes(t.re, at), i: inline.lanes(t.im, at))
-}
-
-// The points of the 15-point transforms lie `span` apart, so neighbours belong to different
+// The points of the 15-point transforms lie 8 * v apart, so neighbours belong to different
 // transforms. Lane order is then bit-reversed order, and no pass moves a point to another place.
-fn radix5(mut t: Transform, span: u64) noalloc {
-    let c: Four = simd.splat(COSINE[96])
-    let s: Four = simd.splat(COSINE[216])
-    let d: Four = simd.splat(COSINE[192])
-    let e: Four = simd.splat(COSINE[312])
-    let v = span / 4
+fn fives(mut t: Transform, v: u64) noalloc {
     for g in 0u64 .. 3 {
         for k in 0u64 .. v {
-            let at = g * span + 4 * k
-            let p = point(t, at)
-            let x1 = point(t, at + 3 * span)
-            let x2 = point(t, at + 6 * span)
-            let x3 = point(t, at + 9 * span)
-            let x4 = point(t, at + 12 * span)
-            let to = 5 * g * v + k
-            t.z[to] = plus(plus(plus(plus(p, x1), x2), x3), x4)
-            t.z[
-                to + v
-            ] = plus(
-                plus(plus(plus(p, turn(x1, c, s)), turn(x2, d, e)), back(x3, d, e)),
-                back(x4, c, s),
-            )
-            t.z[
-                to + 2 * v
-            ] = plus(
-                plus(plus(plus(p, turn(x1, d, e)), back(x2, c, s)), turn(x3, c, s)),
-                back(x4, d, e),
-            )
-            t.z[
-                to + 3 * v
-            ] = plus(
-                plus(plus(plus(p, back(x1, d, e)), turn(x2, c, s)), back(x3, c, s)),
-                turn(x4, d, e),
-            )
-            t.z[
-                to + 4 * v
-            ] = plus(
-                plus(plus(plus(p, back(x1, c, s)), back(x2, d, e)), turn(x3, d, e)),
-                turn(x4, c, s),
-            )
+            let at = 8 * (g * v + k)
+            let to = 8 * (5 * g * v + k)
+            let r0: Eight = inline.lanes(t.re, at)
+            let r1: Eight = inline.lanes(t.re, at + 24 * v)
+            let r2: Eight = inline.lanes(t.re, at + 48 * v)
+            let r3: Eight = inline.lanes(t.re, at + 72 * v)
+            let r4: Eight = inline.lanes(t.re, at + 96 * v)
+            let r = simd.add(simd.add(simd.add(simd.add(r0, r1), r2), r3), r4)
+            inline.set_lanes(mut t.zr, to, r)
+            let i0: Eight = inline.lanes(t.im, at)
+            let i1: Eight = inline.lanes(t.im, at + 24 * v)
+            let i2: Eight = inline.lanes(t.im, at + 48 * v)
+            let i3: Eight = inline.lanes(t.im, at + 72 * v)
+            let i4: Eight = inline.lanes(t.im, at + 96 * v)
+            let i = simd.add(simd.add(simd.add(simd.add(i0, i1), i2), i3), i4)
+            inline.set_lanes(mut t.zi, to, i)
         }
     }
 }
 
-fn radix3(mut t: Transform, v: u64) noalloc {
-    for j in 0u64 .. 5 {
-        let mut one: Inline[Wave, 3] = [t.z[0]; 3]
-        let mut two: Inline[Wave, 3] = [t.z[0]; 3]
-        for out in 0u64 .. 3 {
-            let k = (j + 5 * out) * 32
-            let l = 2 * k % 480
-            one[out] = Wave(r: simd.splat(COSINE[k]), i: simd.splat(COSINE[k + 120]))
-            two[out] = Wave(r: simd.splat(COSINE[l]), i: simd.splat(COSINE[l + 120]))
-        }
-        for k in j * v .. (j + 1) * v {
-            let a = t.z[k]
-            let b = t.z[k + 5 * v]
-            let c = t.z[k + 10 * v]
-            t.z[k] = plus(plus(a, turn(b, one[0].r, one[0].i)), turn(c, two[0].r, two[0].i))
-            t.z[k + 5 * v] = plus(plus(a, turn(b, one[1].r, one[1].i)), turn(c, two[1].r, two[1].i))
-            t.z[
-                k + 10 * v
-            ] = plus(plus(a, turn(b, one[2].r, one[2].i)), turn(c, two[2].r, two[2].i))
-        }
-    }
-}
-
-// Two radix-2 passes over blocks of 15 points, from z to y.
-fn radix4(mut t: Transform, v: u64) noalloc {
-    for j in 0u64 .. 15 {
-        let c: Four = simd.splat(COSINE[16 * j])
-        let s: Four = simd.splat(COSINE[16 * j + 120])
-        let c0: Four = simd.splat(COSINE[8 * j])
-        let s0: Four = simd.splat(COSINE[8 * j + 120])
-        let c1: Four = simd.splat(COSINE[8 * j + 120])
-        let s1: Four = simd.splat(COSINE[8 * j + 240])
+// Points `one` and 5 - one of each five, which use the same products.
+fn mirrored(mut t: Transform, v: u64, one: u64, c1: f32, s1: f32, c2: f32, s2: f32) noalloc {
+    let c: Eight = simd.splat(c1)
+    let s: Eight = simd.splat(s1)
+    let d: Eight = simd.splat(c2)
+    let e: Eight = simd.splat(s2)
+    for g in 0u64 .. 3 {
         for k in 0u64 .. v {
-            let at = 4 * j * v + k
-            let to = j * v + k
-            let a = t.z[at]
-            let b = t.z[at + v]
-            let p = turn(t.z[at + 2 * v], c, s)
-            let q = turn(t.z[at + 3 * v], c, s)
-            let e = plus(a, p)
-            let f = turn(plus(b, q), c0, s0)
-            let g = minus(a, p)
-            let h = turn(minus(b, q), c1, s1)
-            t.y[to] = plus(e, f)
-            t.y[to + 15 * v] = plus(g, h)
-            t.y[to + 30 * v] = minus(e, f)
-            t.y[to + 45 * v] = minus(g, h)
+            let at = 8 * (g * v + k)
+            let to = 8 * (5 * g * v + k)
+            let r0: Eight = inline.lanes(t.re, at)
+            let i0: Eight = inline.lanes(t.im, at)
+            let r1: Eight = inline.lanes(t.re, at + 24 * v)
+            let i1: Eight = inline.lanes(t.im, at + 24 * v)
+            let cr1 = simd.mul(c, r1)
+            let si1 = simd.mul(s, i1)
+            let sr1 = simd.mul(s, r1)
+            let ci1 = simd.mul(c, i1)
+            let ar1 = simd.add(r0, simd.sub(cr1, si1))
+            let br1 = simd.add(r0, simd.add(cr1, si1))
+            let ai1 = simd.add(i0, simd.add(sr1, ci1))
+            let bi1 = simd.add(i0, simd.sub(ci1, sr1))
+            let r2: Eight = inline.lanes(t.re, at + 48 * v)
+            let i2: Eight = inline.lanes(t.im, at + 48 * v)
+            let cr2 = simd.mul(d, r2)
+            let si2 = simd.mul(e, i2)
+            let sr2 = simd.mul(e, r2)
+            let ci2 = simd.mul(d, i2)
+            let ar2 = simd.add(ar1, simd.sub(cr2, si2))
+            let br2 = simd.add(br1, simd.add(cr2, si2))
+            let ai2 = simd.add(ai1, simd.add(sr2, ci2))
+            let bi2 = simd.add(bi1, simd.sub(ci2, sr2))
+            let r3: Eight = inline.lanes(t.re, at + 72 * v)
+            let i3: Eight = inline.lanes(t.im, at + 72 * v)
+            let cr3 = simd.mul(d, r3)
+            let si3 = simd.mul(e, i3)
+            let sr3 = simd.mul(e, r3)
+            let ci3 = simd.mul(d, i3)
+            let ar3 = simd.add(ar2, simd.add(cr3, si3))
+            let br3 = simd.add(br2, simd.sub(cr3, si3))
+            let ai3 = simd.add(ai2, simd.sub(ci3, sr3))
+            let bi3 = simd.add(bi2, simd.add(sr3, ci3))
+            let r4: Eight = inline.lanes(t.re, at + 96 * v)
+            let i4: Eight = inline.lanes(t.im, at + 96 * v)
+            let cr4 = simd.mul(c, r4)
+            let si4 = simd.mul(s, i4)
+            let sr4 = simd.mul(s, r4)
+            let ci4 = simd.mul(c, i4)
+            inline.set_lanes(mut t.zr, to + 8 * one * v, simd.add(ar3, simd.add(cr4, si4)))
+            inline.set_lanes(mut t.zi, to + 8 * one * v, simd.add(ai3, simd.sub(ci4, sr4)))
+            inline.set_lanes(mut t.zr, to + 8 * (5 - one) * v, simd.add(br3, simd.sub(cr4, si4)))
+            inline.set_lanes(mut t.zi, to + 8 * (5 - one) * v, simd.add(bi3, simd.add(sr4, ci4)))
         }
     }
 }
 
-fn radix2(mut to: Inline[Wave, 120], from: Inline[Wave, 120], points: u64, step: u64) noalloc {
-    for j in 0u64 .. points {
-        let a = from[2 * j]
-        let b = turn(
-            from[2 * j + 1],
-            simd.splat(COSINE[step * j]),
-            simd.splat(COSINE[step * j + 120]),
-        )
-        to[j] = plus(a, b)
-        to[j + points] = minus(a, b)
+fn threes(mut t: Transform, v: u64, shift: u64) noalloc {
+    for k in 0u64 .. 5 * v {
+        let j = k >> shift
+        let x = 8 * k
+        let y = x + 40 * v
+        let z = y + 40 * v
+        let r0: Eight = inline.lanes(t.zr, x)
+        let i0: Eight = inline.lanes(t.zi, x)
+        let r1: Eight = inline.lanes(t.zr, y)
+        let i1: Eight = inline.lanes(t.zi, y)
+        let r2: Eight = inline.lanes(t.zr, z)
+        let i2: Eight = inline.lanes(t.zi, z)
+        for out in 0u64 .. 3 {
+            let to = x + 40 * v * out
+            let c1: Eight = simd.splat(THIRDS.c1[j + 5 * out])
+            let s1: Eight = simd.splat(THIRDS.s1[j + 5 * out])
+            let c2: Eight = simd.splat(THIRDS.c2[j + 5 * out])
+            let s2: Eight = simd.splat(THIRDS.s2[j + 5 * out])
+            let r = simd.add(r0, simd.sub(simd.mul(c1, r1), simd.mul(s1, i1)))
+            let i = simd.add(i0, simd.add(simd.mul(s1, r1), simd.mul(c1, i1)))
+            let u = simd.sub(simd.mul(c2, r2), simd.mul(s2, i2))
+            let w = simd.add(simd.mul(s2, r2), simd.mul(c2, i2))
+            inline.set_lanes(mut t.zr, to, simd.add(r, u))
+            inline.set_lanes(mut t.zi, to, simd.add(i, w))
+        }
+    }
+}
+
+// Two radix-2 passes, from 15 to 60 points.
+fn fours(mut t: Transform) noalloc {
+    for j in 0u64 .. 15 {
+        let at = 32 * j
+        let c: Eight = simd.splat(COSINE[16 * j])
+        let s: Eight = simd.splat(COSINE[16 * j + 120])
+        let cr: Eight = inline.lanes(t.zr, at + 16)
+        let ci: Eight = inline.lanes(t.zi, at + 16)
+        let dr: Eight = inline.lanes(t.zr, at + 24)
+        let di: Eight = inline.lanes(t.zi, at + 24)
+        let pr = simd.sub(simd.mul(c, cr), simd.mul(s, ci))
+        let pi = simd.add(simd.mul(s, cr), simd.mul(c, ci))
+        let qr = simd.sub(simd.mul(c, dr), simd.mul(s, di))
+        let qi = simd.add(simd.mul(s, dr), simd.mul(c, di))
+        let ar: Eight = inline.lanes(t.zr, at)
+        let ai: Eight = inline.lanes(t.zi, at)
+        let br: Eight = inline.lanes(t.zr, at + 8)
+        let bi: Eight = inline.lanes(t.zi, at + 8)
+        let er = simd.add(ar, pr)
+        let ei = simd.add(ai, pi)
+        let ur = simd.add(br, qr)
+        let ui = simd.add(bi, qi)
+        let c0: Eight = simd.splat(COSINE[8 * j])
+        let s0: Eight = simd.splat(COSINE[8 * j + 120])
+        let fr = simd.sub(simd.mul(c0, ur), simd.mul(s0, ui))
+        let fi = simd.add(simd.mul(s0, ur), simd.mul(c0, ui))
+        inline.set_lanes(mut t.yr, 8 * j, simd.add(er, fr))
+        inline.set_lanes(mut t.yi, 8 * j, simd.add(ei, fi))
+        inline.set_lanes(mut t.yr, 8 * j + 240, simd.sub(er, fr))
+        inline.set_lanes(mut t.yi, 8 * j + 240, simd.sub(ei, fi))
+        let gr = simd.sub(ar, pr)
+        let gi = simd.sub(ai, pi)
+        let vr = simd.sub(br, qr)
+        let vi = simd.sub(bi, qi)
+        let s1: Eight = simd.splat(COSINE[8 * j + 240])
+        let hr = simd.sub(simd.mul(s0, vr), simd.mul(s1, vi))
+        let hi = simd.add(simd.mul(s1, vr), simd.mul(s0, vi))
+        inline.set_lanes(mut t.yr, 8 * j + 120, simd.add(gr, hr))
+        inline.set_lanes(mut t.yi, 8 * j + 120, simd.add(gi, hi))
+        inline.set_lanes(mut t.yr, 8 * j + 360, simd.sub(gr, hr))
+        inline.set_lanes(mut t.yi, 8 * j + 360, simd.sub(gi, hi))
+    }
+}
+
+// One radix-2 pass, from 15 to 30 points.
+fn twos(mut t: Transform) noalloc {
+    for j in 0u64 .. 15 {
+        let c: Eight = simd.splat(COSINE[16 * j])
+        let s: Eight = simd.splat(COSINE[16 * j + 120])
+        let ar: Eight = inline.lanes(t.zr, 16 * j)
+        let ai: Eight = inline.lanes(t.zi, 16 * j)
+        let br: Eight = inline.lanes(t.zr, 16 * j + 8)
+        let bi: Eight = inline.lanes(t.zi, 16 * j + 8)
+        let pr = simd.sub(simd.mul(c, br), simd.mul(s, bi))
+        let pi = simd.add(simd.mul(s, br), simd.mul(c, bi))
+        inline.set_lanes(mut t.yr, 8 * j, simd.add(ar, pr))
+        inline.set_lanes(mut t.yi, 8 * j, simd.add(ai, pi))
+        inline.set_lanes(mut t.yr, 8 * j + 120, simd.sub(ar, pr))
+        inline.set_lanes(mut t.yi, 8 * j + 120, simd.sub(ai, pi))
+    }
+}
+
+// Join the two halves of the lanes, from n points to 2 * n.
+fn halves(
+    mut tr: Inline[f32, 480],
+    mut ti: Inline[f32, 480],
+    r: Inline[f32, 480],
+    i: Inline[f32, 480],
+    n: u64,
+) noalloc {
+    let step = 240 / n
+    for j in 0u64 .. n {
+        let c: Four = simd.splat(COSINE[step * j])
+        let s: Four = simd.splat(COSINE[step * j + 120])
+        let ar: Four = inline.lanes(r, 8 * j)
+        let ai: Four = inline.lanes(i, 8 * j)
+        let br: Four = inline.lanes(r, 8 * j + 4)
+        let bi: Four = inline.lanes(i, 8 * j + 4)
+        let pr = simd.sub(simd.mul(c, br), simd.mul(s, bi))
+        let pi = simd.add(simd.mul(s, br), simd.mul(c, bi))
+        inline.set_lanes(mut tr, 4 * j, simd.add(ar, pr))
+        inline.set_lanes(mut ti, 4 * j, simd.add(ai, pi))
+        inline.set_lanes(mut tr, 4 * (j + n), simd.sub(ar, pr))
+        inline.set_lanes(mut ti, 4 * (j + n), simd.sub(ai, pi))
     }
 }
 
@@ -259,7 +344,11 @@ type Columns {
     d: Four
 }
 
-fn columns(a: Four, b: Four, c: Four, d: Four) -> Columns noalloc {
+fn columns(x: Inline[f32, 480], at: u64) -> Columns noalloc {
+    let a: Four = inline.lanes(x, at)
+    let b: Four = inline.lanes(x, at + 4)
+    let c: Four = inline.lanes(x, at + 8)
+    let d: Four = inline.lanes(x, at + 12)
     let e: Four = simd.shuffle(a, b, [0, 4, 1, 5])
     let f: Four = simd.shuffle(c, d, [0, 4, 1, 5])
     let g: Four = simd.shuffle(a, b, [2, 6, 3, 7])
@@ -272,60 +361,75 @@ fn columns(a: Four, b: Four, c: Four, d: Four) -> Columns noalloc {
     )
 }
 
-fn root(at: u64) -> Wave noalloc {
-    Wave(r: inline.lanes(ROOTS.c, at), i: inline.lanes(ROOTS.s, at))
-}
-
-fn put(mut re: Inline[f32, 480], mut im: Inline[f32, 480], at: u64, v: Wave) noalloc {
-    inline.set_lanes(mut re, at, v.r)
-    inline.set_lanes(mut im, at, v.i)
-}
-
 // The last two radix-2 passes join the four lanes and leave the points in order.
-fn join(mut re: Inline[f32, 480], mut im: Inline[f32, 480], z: Inline[Wave, 120], s: u64) noalloc {
+fn join(
+    mut re: Inline[f32, 480],
+    mut im: Inline[f32, 480],
+    zr: Inline[f32, 480],
+    zi: Inline[f32, 480],
+    s: u64,
+) noalloc {
     let n = 120u64 >> s
     for k in 0u64 .. (n + 3) / 4 {
         let j = order.min(4 * k, n - 4)
-        let r = columns(z[j].r, z[j + 1].r, z[j + 2].r, z[j + 3].r)
-        let i = columns(z[j].i, z[j + 1].i, z[j + 2].i, z[j + 3].i)
-        let a = Wave(r: r.a, i: i.a)
-        let b = Wave(r: r.b, i: i.b)
-        let w = root(root_at(s + 1) + j)
-        let p = turn(Wave(r: r.c, i: i.c), w.r, w.i)
-        let q = turn(Wave(r: r.d, i: i.d), w.r, w.i)
-        let w0 = root(root_at(s) + j)
-        let w1 = root(root_at(s) + n + j)
-        let e = plus(a, p)
-        let f = turn(plus(b, q), w0.r, w0.i)
-        let g = minus(a, p)
-        let h = turn(minus(b, q), w1.r, w1.i)
-        put(mut re, mut im, j, plus(e, f))
-        put(mut re, mut im, j + n, plus(g, h))
-        put(mut re, mut im, j + 2 * n, minus(e, f))
-        put(mut re, mut im, j + 3 * n, minus(g, h))
+        let r = columns(zr, 4 * j)
+        let i = columns(zi, 4 * j)
+        let c: Four = inline.lanes(ROOTS.c, root_at(s + 1) + j)
+        let w: Four = inline.lanes(ROOTS.s, root_at(s + 1) + j)
+        let pr = simd.sub(simd.mul(c, r.c), simd.mul(w, i.c))
+        let pi = simd.add(simd.mul(w, r.c), simd.mul(c, i.c))
+        let qr = simd.sub(simd.mul(c, r.d), simd.mul(w, i.d))
+        let qi = simd.add(simd.mul(w, r.d), simd.mul(c, i.d))
+        let er = simd.add(r.a, pr)
+        let ei = simd.add(i.a, pi)
+        let ur = simd.add(r.b, qr)
+        let ui = simd.add(i.b, qi)
+        let c0: Four = inline.lanes(ROOTS.c, root_at(s) + j)
+        let w0: Four = inline.lanes(ROOTS.s, root_at(s) + j)
+        let fr = simd.sub(simd.mul(c0, ur), simd.mul(w0, ui))
+        let fi = simd.add(simd.mul(w0, ur), simd.mul(c0, ui))
+        inline.set_lanes(mut re, j, simd.add(er, fr))
+        inline.set_lanes(mut im, j, simd.add(ei, fi))
+        inline.set_lanes(mut re, j + 2 * n, simd.sub(er, fr))
+        inline.set_lanes(mut im, j + 2 * n, simd.sub(ei, fi))
+        let gr = simd.sub(r.a, pr)
+        let gi = simd.sub(i.a, pi)
+        let vr = simd.sub(r.b, qr)
+        let vi = simd.sub(i.b, qi)
+        let c1: Four = inline.lanes(ROOTS.c, root_at(s) + n + j)
+        let w1: Four = inline.lanes(ROOTS.s, root_at(s) + n + j)
+        let hr = simd.sub(simd.mul(c1, vr), simd.mul(w1, vi))
+        let hi = simd.add(simd.mul(w1, vr), simd.mul(c1, vi))
+        inline.set_lanes(mut re, j + n, simd.add(gr, hr))
+        inline.set_lanes(mut im, j + n, simd.add(gi, hi))
+        inline.set_lanes(mut re, j + 3 * n, simd.sub(gr, hr))
+        inline.set_lanes(mut im, j + 3 * n, simd.sub(gi, hi))
     }
 }
 
-// Transform the 480 >> s points in re and im.
+// The passes for 15 points over 8 * v lanes, from re and im to z.
+fn fifteens(mut t: Transform, v: u64, shift: u64) noalloc {
+    fives(mut t, v)
+    mirrored(mut t, v, 1, COSINE[96], COSINE[216], COSINE[192], COSINE[312])
+    mirrored(mut t, v, 2, COSINE[192], COSINE[312], COSINE[96], -COSINE[216])
+    threes(mut t, v, shift)
+}
+
+// Transform the 480 >> s points in re and im, for s up to 2.
 fn fft(mut t: Transform, s: u64) noalloc {
-    radix5(mut t, 32 >> s)
-    radix3(mut t, 8 >> s)
-    match s {
-        0 => {
-            radix4(mut t, 2)
-            radix2(mut t.z, t.y, 60, 4)
-            join(mut t.re, mut t.im, t.z, 0)
-        },
-        1 => {
-            radix4(mut t, 1)
-            join(mut t.re, mut t.im, t.y, 1)
-        },
-        2 => {
-            radix2(mut t.y, t.z, 15, 16)
-            join(mut t.re, mut t.im, t.y, 2)
-        },
-        _ => join(mut t.re, mut t.im, t.z, 3),
+    fifteens(mut t, 4 >> s, 2 - s)
+    if s == 2 {
+        halves(mut t.yr, mut t.yi, t.zr, t.zi, 15)
+        join(mut t.re, mut t.im, t.yr, t.yi, 2)
+        return
     }
+    if s == 0 {
+        fours(mut t)
+    } else {
+        twos(mut t)
+    }
+    halves(mut t.zr, mut t.zi, t.yr, t.yi, 60 >> s)
+    join(mut t.re, mut t.im, t.zr, t.zi, s)
 }
 
 fn evens(x: Inline[f32, 960], at: u64) -> Four noalloc {
@@ -336,38 +440,43 @@ fn odds_back(x: Inline[f32, 960], at: u64) -> Four noalloc {
     simd.shuffle(inline.lanes(x, at), inline.lanes(x, at + 4), [7, 5, 3, 1])
 }
 
-fn phase(at: u64) -> Wave noalloc {
-    Wave(r: inline.lanes(PHASE.c, at), i: inline.lanes(PHASE.s, at))
-}
-
-// One channel of history is 2,048 output samples and the 60 samples still to be windowed.
-fn inverse(mut line: Inline[f32, 4336], at: u64, mut t: Transform, s: u64, block: u64) noalloc {
+fn turn_in(mut t: Transform, s: u64) noalloc {
     let n = 960u64 >> s
-    let from = block * n
     let turns = phase_at(s)
     for k in 0u64 .. n / 8 {
         let i = 4 * k
-        let w = phase(turns + i)
-        let v = turn(
-            Wave(r: evens(t.freq, from + 2 * i), i: odds_back(t.freq, from + n - 8 - 2 * i)),
-            w.r,
-            w.i,
-        )
-        put(mut t.re, mut t.im, i, v)
+        let c: Four = inline.lanes(PHASE.c, turns + i)
+        let w: Four = inline.lanes(PHASE.s, turns + i)
+        let a = evens(t.freq, 2 * i)
+        let b = odds_back(t.freq, n - 8 - 2 * i)
+        inline.set_lanes(mut t.re, i, simd.sub(simd.mul(c, a), simd.mul(w, b)))
+        inline.set_lanes(mut t.im, i, simd.add(simd.mul(w, a), simd.mul(c, b)))
     }
-    fft(mut t, s)
+}
+
+fn turn_out(mut line: Inline[f32, 4336], at: u64, t: Transform, s: u64) noalloc {
+    let n = 960u64 >> s
+    let turns = phase_at(s)
     for k in 0u64 .. n / 8 {
         let i = 4 * k
         let j = n / 2 - 4 - i
-        let a = point(t, i)
-        let b = point(t, j)
-        let w = phase(turns + i)
-        let u = phase(turns + j)
-        let up = simd.add(simd.mul(a.i, w.r), simd.mul(a.r, w.i))
-        let down = simd.sub(simd.mul(b.i, u.i), simd.mul(b.r, u.r))
+        let ar: Four = inline.lanes(t.re, i)
+        let ai: Four = inline.lanes(t.im, i)
+        let c: Four = inline.lanes(PHASE.c, turns + i)
+        let w: Four = inline.lanes(PHASE.s, turns + i)
+        let up = simd.add(simd.mul(ai, c), simd.mul(ar, w))
+        let br: Four = inline.lanes(t.re, j)
+        let bi: Four = inline.lanes(t.im, j)
+        let d: Four = inline.lanes(PHASE.c, turns + j)
+        let e: Four = inline.lanes(PHASE.s, turns + j)
+        let down = simd.sub(simd.mul(bi, e), simd.mul(br, d))
         inline.set_lanes(mut line, at + 60 + 2 * i, (simd.shuffle(up, down, [0, 7, 1, 6]) : Four))
         inline.set_lanes(mut line, at + 64 + 2 * i, (simd.shuffle(up, down, [2, 5, 3, 4]) : Four))
     }
+}
+
+// Overlap the 120 samples around the start of a block.
+fn overlap(mut line: Inline[f32, 4336], at: u64) noalloc {
     for k in 0u64 .. 15 {
         let left = at + 4 * k
         let right = at + 116 - 4 * k
@@ -379,5 +488,77 @@ fn inverse(mut line: Inline[f32, 4336], at: u64, mut t: Transform, s: u64, block
         inline.set_lanes(mut line, left, simd.sub(simd.mul(d, a), simd.mul(c, b)))
         let f = simd.add(simd.mul(c, a), simd.mul(d, b))
         inline.set_lanes(mut line, right, (simd.shuffle(f, f, [3, 2, 1, 0]) : Four))
+    }
+}
+
+// Turn t.freq into samples. A channel's line then holds its 2,048 output samples and the 60
+// samples still to be windowed.
+fn inverse(mut line: Inline[f32, 4336], at: u64, mut t: Transform, s: u64) noalloc {
+    turn_in(mut t, s)
+    fft(mut t, s)
+    turn_out(mut line, at, t, s)
+    overlap(mut line, at)
+}
+
+fn turn_in_short(mut t: Transform) noalloc {
+    for i in 0u64 .. 60 {
+        let c: Eight = simd.splat(PHASE.c[840 + i])
+        let w: Eight = simd.splat(PHASE.s[840 + i])
+        let a: Eight = inline.lanes(t.freq, 16 * i)
+        let b: Eight = inline.lanes(t.freq, 952 - 16 * i)
+        inline.set_lanes(mut t.re, 8 * i, simd.sub(simd.mul(c, a), simd.mul(w, b)))
+        inline.set_lanes(mut t.im, 8 * i, simd.add(simd.mul(w, a), simd.mul(c, b)))
+    }
+}
+
+fn turn_out_short(mut t: Transform) noalloc {
+    for i in 0u64 .. 60 {
+        let c: Eight = simd.splat(PHASE.c[840 + i])
+        let w: Eight = simd.splat(PHASE.s[840 + i])
+        let r: Eight = inline.lanes(t.yr, 8 * i)
+        let m: Eight = inline.lanes(t.yi, 8 * i)
+        inline.set_lanes(mut t.freq, 16 * i, simd.add(simd.mul(m, c), simd.mul(r, w)))
+        inline.set_lanes(mut t.freq, 952 - 16 * i, simd.sub(simd.mul(m, w), simd.mul(r, c)))
+    }
+}
+
+// Four samples each of blocks b to b + 3.
+fn spread_blocks(mut line: Inline[f32, 4336], at: u64, t: Transform, b: u64) noalloc {
+    for k in 0u64 .. 30 {
+        let from = 32 * k + b
+        let to = at + 120 * b + 4 * k
+        let p: Four = inline.lanes(t.freq, from)
+        let q: Four = inline.lanes(t.freq, from + 8)
+        let r: Four = inline.lanes(t.freq, from + 16)
+        let s: Four = inline.lanes(t.freq, from + 24)
+        let e: Four = simd.shuffle(p, q, [0, 4, 1, 5])
+        let f: Four = simd.shuffle(r, s, [0, 4, 1, 5])
+        let g: Four = simd.shuffle(p, q, [2, 6, 3, 7])
+        let h: Four = simd.shuffle(r, s, [2, 6, 3, 7])
+        inline.set_lanes(mut line, to, (simd.shuffle(e, f, [0, 1, 4, 5]) : Four))
+        inline.set_lanes(mut line, to + 120, (simd.shuffle(e, f, [2, 3, 6, 7]) : Four))
+        inline.set_lanes(mut line, to + 240, (simd.shuffle(g, h, [0, 1, 4, 5]) : Four))
+        inline.set_lanes(mut line, to + 360, (simd.shuffle(g, h, [2, 3, 6, 7]) : Four))
+    }
+}
+
+// The same for eight short blocks, one in each lane of t.freq. Only the first m are wanted.
+fn inverse_short(mut line: Inline[f32, 4336], at: u64, mut t: Transform, m: u64) noalloc {
+    turn_in_short(mut t)
+    fifteens(mut t, 4, 2)
+    fours(mut t)
+    turn_out_short(mut t)
+    if m == 8 {
+        spread_blocks(mut line, at + 60, t, 4)
+        spread_blocks(mut line, at + 60, t, 0)
+    } else {
+        for b in 0u64 .. m {
+            for j in 0u64 .. 120 {
+                line[at + 60 + 120 * b + j] = t.freq[8 * j + b]
+            }
+        }
+    }
+    for b in 0u64 .. m {
+        overlap(mut line, at + 120 * b)
     }
 }
