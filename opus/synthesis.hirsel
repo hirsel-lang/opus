@@ -140,6 +140,15 @@ fn postfilter(mut line: Inline[f32, 4336], at: u64, n: u64, st: Filters, next: F
 
 const SCALE: f32 = 0.000030517578125
 
+// Silence would decay into denormal floats, which are slow, and stay there.
+fn settled(memory: f32) -> f32 noalloc {
+    if float.lt(float.abs(memory), 1e-20) {
+        0.0
+    } else {
+        memory
+    }
+}
+
 // Undo the pre-emphasis. Each sample needs the one before it, so the lanes hold the channels and
 // only the results are gathered into vectors. A mono frame fills both channels.
 fn emphasis_mono(
@@ -170,7 +179,7 @@ fn emphasis_mono(
         }
         inline.set_lanes(mut output, at + 4 * k, v)
     }
-    st.memory[0] = simd.extract(mem, 0)
+    st.memory[0] = settled(simd.extract(mem, 0))
 }
 
 fn emphasis_stereo(
@@ -206,8 +215,8 @@ fn emphasis_stereo(
         inline.set_lanes(mut output, at + 8 * k, v)
         inline.set_lanes(mut output, at + 8 * k + 4, w)
     }
-    st.memory[0] = simd.extract(mem, 0)
-    st.memory[1] = simd.extract(mem, 1)
+    st.memory[0] = settled(simd.extract(mem, 0))
+    st.memory[1] = settled(simd.extract(mem, 1))
 }
 
 fn emphasis(
