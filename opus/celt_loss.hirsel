@@ -219,32 +219,22 @@ fn pitch_lag(st: CeltState, mut s: Spectrum, channels: u64) -> u64 noalloc {
     }
     let mut leaders = Leaders(place: [0, 1], score: [-1.0, -1.0])
     let mut dots: Inline[f32, 8] = [0.0; 8]
-    let mut floor = 1.0f32
+    let mut energy = 1.0f32
+    for j in 0u64 .. 332 {
+        energy += s.x[j] * s.x[j]
+    }
     for i in 0u64 .. 155 {
         if i % 8 == 0 {
             inline.set_lanes(mut dots, 0, correlations(s.x, i, 180, 332))
         }
-        // All 16 windows contain this interval. Its energy bounds
-        // the score from above without reordering any winning sum.
-        if i % 16 == 0 {
-            floor = 1.0
-            for j in i + 15 .. i + 332 {
-                floor += s.x[j] * s.x[j]
+        let dot = dots[i % 8]
+        if float.lt(0.0, dot) {
+            let norm = dot * 1e-12
+            if float.lt(leaders.score[1], norm * norm / energy) {
+                enter(mut leaders, i, dot, energy)
             }
         }
-        let dot = dots[i % 8]
-        if !float.lt(0.0, dot) {
-            continue
-        }
-        let norm = dot * 1e-12
-        if !float.lt(leaders.score[1], norm * norm / floor) {
-            continue
-        }
-        let mut energy = 1.0f32
-        for j in i .. i + 332 {
-            energy += s.x[j] * s.x[j]
-        }
-        enter(mut leaders, i, dot, energy)
+        energy = std.float.max_f32(1.0, energy + s.x[i + 332] * s.x[i + 332] - s.x[i] * s.x[i])
     }
     let first = int.saturating_sub(2 * leaders.place[0], 2)
     let second = int.saturating_sub(2 * leaders.place[1], 2)
