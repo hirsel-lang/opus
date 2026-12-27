@@ -50,12 +50,15 @@ fn advance(mut line: Inline[f32, 4336], c: u64, n: u64) noalloc {
 }
 
 // Eight samples of the pitch filter. The shortest period is 15, so they only read finished ones.
-fn comb(line: Inline[f32, 4336], at: u64, filter: Filter) -> Eight noalloc {
-    if float.eq(filter.gain, 0.0) {
-        return simd.splat(0.0)
-    }
-    let p = at - filter.period
-    let g = filter.taps * 3
+fn comb_prepared(
+    line: Inline[f32, 4336],
+    at: u64,
+    period: u64,
+    tap0: Eight,
+    tap1: Eight,
+    tap2: Eight,
+) -> Eight noalloc {
+    let p = at - period
     let a: Eight = inline.lanes(line, p)
     let b0: Eight = inline.lanes(line, p - 1)
     let b1: Eight = inline.lanes(line, p + 1)
@@ -63,18 +66,43 @@ fn comb(line: Inline[f32, 4336], at: u64, filter: Filter) -> Eight noalloc {
     let d1: Eight = inline.lanes(line, p + 2)
     let b = simd.add(b0, b1)
     let d = simd.add(d0, d1)
-    let near = simd.add(simd.mul(a, simd.splat(TAPS[g])), simd.mul(b, simd.splat(TAPS[g + 1])))
-    simd.mul(simd.splat(filter.gain), simd.add(near, simd.mul(d, simd.splat(TAPS[g + 2]))))
+    simd.add(simd.mul(a, tap0), simd.add(simd.mul(b, tap1), simd.mul(d, tap2)))
+}
+
+fn comb(line: Inline[f32, 4336], at: u64, filter: Filter) -> Eight noalloc {
+    if float.eq(filter.gain, 0.0) {
+        return simd.splat(0.0)
+    }
+    let g = filter.taps * 3
+    comb_prepared(
+        line,
+        at,
+        filter.period,
+        simd.splat(filter.gain * TAPS[g]),
+        simd.splat(filter.gain * TAPS[g + 1]),
+        simd.splat(filter.gain * TAPS[g + 2]),
+    )
 }
 
 fn cross(mut line: Inline[f32, 4336], at: u64, old: Filter, new: Filter) noalloc {
     let one: Eight = simd.splat(1.0)
+    let old_g = old.taps * 3
+    let old0: Eight = simd.splat(old.gain * TAPS[old_g])
+    let old1: Eight = simd.splat(old.gain * TAPS[old_g + 1])
+    let old2: Eight = simd.splat(old.gain * TAPS[old_g + 2])
+    let new_g = new.taps * 3
+    let new0: Eight = simd.splat(new.gain * TAPS[new_g])
+    let new1: Eight = simd.splat(new.gain * TAPS[new_g + 1])
+    let new2: Eight = simd.splat(new.gain * TAPS[new_g + 2])
     for k in 0u64 .. 15 {
         let w: Eight = inline.lanes(WINDOW, 8 * k)
         let rise = simd.mul(w, w)
         let mix = simd.add(
-            simd.mul(simd.sub(one, rise), comb(line, at + 8 * k, old)),
-            simd.mul(rise, comb(line, at + 8 * k, new)),
+            simd.mul(
+                simd.sub(one, rise),
+                comb_prepared(line, at + 8 * k, old.period, old0, old1, old2),
+            ),
+            simd.mul(rise, comb_prepared(line, at + 8 * k, new.period, new0, new1, new2)),
         )
         inline.set_lanes(mut line, at + 8 * k, simd.add(mix, inline.lanes(line, at + 8 * k)))
     }
@@ -89,25 +117,21 @@ fn postfilter(mut line: Inline[f32, 4336], at: u64, n: u64, st: Filters, next: F
         cross(mut line, at + 120, st.current, next)
         let first = at + 240 - next.period
         let mut prev: Eight = inline.lanes(line, first - 2)
+        let g = next.taps * 3
+        let tap0: Eight = simd.splat(next.gain * TAPS[g])
+        let tap1: Eight = simd.splat(next.gain * TAPS[g + 1])
+        let tap2: Eight = simd.splat(next.gain * TAPS[g + 2])
         for k in 30u64 .. n / 8 {
             let p = at + 8 * k - next.period
             let fresh: Eight = inline.lanes(line, p + 6)
-            let g = next.taps * 3
             let a: Eight = simd.shuffle(prev, fresh, [2, 3, 4, 5, 6, 7, 8, 9])
             let b0: Eight = simd.shuffle(prev, fresh, [1, 2, 3, 4, 5, 6, 7, 8])
             let b1: Eight = simd.shuffle(prev, fresh, [3, 4, 5, 6, 7, 8, 9, 10])
             let d1: Eight = simd.shuffle(prev, fresh, [4, 5, 6, 7, 8, 9, 10, 11])
             let b = simd.add(b0, b1)
             let d = simd.add(prev, d1)
-            let near = simd.add(
-                simd.mul(a, simd.splat(TAPS[g])),
-                simd.mul(b, simd.splat(TAPS[g + 1])),
-            )
-            let filtered: Eight = simd.mul(
-                simd.splat(next.gain),
-                simd.add(near, simd.mul(d, simd.splat(TAPS[g + 2]))),
-            )
-            let v = simd.add(filtered, inline.lanes(line, at + 8 * k))
+            let near = simd.add(simd.mul(a, tap0), simd.mul(b, tap1))
+            let v = simd.add(simd.add(near, simd.mul(d, tap2)), inline.lanes(line, at + 8 * k))
             inline.set_lanes(mut line, at + 8 * k, v)
             prev = fresh
         }

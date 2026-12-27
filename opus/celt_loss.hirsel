@@ -367,7 +367,10 @@ fn extrapolate(
             for k in 3u64 .. 24 {
                 sums = simd.sub(sums, simd.mul(inline.lanes(s.x, i + 23 - k), simd.splat(a[k])))
             }
-            let mut x0 = simd.extract(sums, 0) - a[0] * s.x[i + 23] - a[1] * s.x[i + 22] - a[2] * s.x[i + 21]
+            let mut x0 = simd.extract(sums, 0) -
+                a[0] * s.x[i + 23] -
+                a[1] * s.x[i + 22] -
+                a[2] * s.x[i + 21]
             let mut x1 = simd.extract(sums, 1) - a[0] * x0 - a[1] * s.x[i + 23] - a[2] * s.x[i + 22]
             let mut x2 = simd.extract(sums, 2) - a[0] * x1 - a[1] * x0 - a[2] * s.x[i + 23]
             let mut x3 = simd.extract(sums, 3) - a[0] * x2 - a[1] * x1 - a[2] * x0
