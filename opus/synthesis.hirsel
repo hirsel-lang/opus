@@ -140,6 +140,8 @@ fn postfilter(mut line: Inline[f32, 4336], at: u64, n: u64, st: Filters, next: F
 
 const SCALE: f32 = 0.000030517578125
 
+const KEEP: f32 = 0.850006103515625
+
 // Silence would decay into denormal floats, which are slow, and stay there.
 fn settled(memory: f32) -> f32 noalloc {
     if float.lt(float.abs(memory), 1e-20) {
@@ -149,8 +151,8 @@ fn settled(memory: f32) -> f32 noalloc {
     }
 }
 
-// Undo the pre-emphasis. Each sample needs the one before it, so the lanes hold the channels and
-// only the results are gathered into vectors. A mono frame fills both channels.
+// Undo the pre-emphasis: each output adds 0.85 of the one before it. Four outputs first add up what
+// they owe each other, and then what they all owe the last output of the group before.
 fn emphasis_mono(
     mut st: CeltState,
     n: u64,
@@ -160,26 +162,24 @@ fn emphasis_mono(
 ) noalloc {
     let left = HISTORY - n
     let wide: Four = simd.splat(SCALE)
-    let keep: Four = simd.splat(0.850006103515625)
-    let mut mem: Four = simd.from([st.memory[0], st.memory[0], 0.0, 0.0])
+    let zero: Four = simd.splat(0.0)
+    let keep: Four = simd.splat(KEEP)
+    let twice: Four = simd.splat(KEEP * KEEP)
+    let fade: Four = simd.from([1.0, KEEP, KEEP * KEEP, KEEP * KEEP * KEEP])
+    let mut last: Four = simd.splat(st.memory[0])
     for k in 0u64 .. n / 4 {
-        let l: Four = inline.lanes(st.line, left + 4 * k)
-        let low: Four = simd.shuffle(l, l, [0, 4, 1, 5])
-        let high: Four = simd.shuffle(l, l, [2, 6, 3, 7])
-        let a = simd.add(low, mem)
-        let b = simd.add(simd.shuffle(low, low, [2, 3, 6, 7]), simd.mul(a, keep))
-        let c = simd.add(high, simd.mul(b, keep))
-        let d = simd.add(simd.shuffle(high, high, [2, 3, 6, 7]), simd.mul(c, keep))
-        mem = simd.mul(d, keep)
-        let ab: Four = simd.shuffle(a, b, [0, 1, 4, 5])
-        let cd: Four = simd.shuffle(c, d, [0, 1, 4, 5])
-        let mut v = simd.mul((simd.shuffle(ab, cd, [0, 2, 4, 6]) : Four), wide)
+        let mut v: Four = inline.lanes(st.line, left + 4 * k)
+        v = simd.add(v, simd.mul(simd.shuffle(zero, v, [0, 4, 5, 6]), keep))
+        v = simd.add(v, simd.mul(simd.shuffle(zero, v, [0, 1, 4, 5]), twice))
+        v = simd.add(v, simd.mul(last, fade))
+        last = simd.mul(simd.shuffle(v, v, [3, 3, 3, 3]), keep)
+        v = simd.mul(v, wide)
         if accumulate {
             v = simd.add(v, inline.lanes(output, at + 4 * k))
         }
         inline.set_lanes(mut output, at + 4 * k, v)
     }
-    st.memory[0] = settled(simd.extract(mem, 0))
+    st.memory[0] = settled(simd.extract(last, 0))
 }
 
 fn emphasis_stereo(
@@ -192,22 +192,25 @@ fn emphasis_stereo(
     let left = HISTORY - n
     let right = left + LINE
     let wide: Four = simd.splat(SCALE)
-    let keep: Four = simd.splat(0.850006103515625)
-    let mut mem: Four = simd.from([st.memory[0], st.memory[1], 0.0, 0.0])
+    let zero: Four = simd.splat(0.0)
+    let keep: Four = simd.splat(KEEP)
+    let twice: Four = simd.splat(KEEP * KEEP)
+    let fade: Four = simd.from([1.0, KEEP, KEEP * KEEP, KEEP * KEEP * KEEP])
+    let mut last_l: Four = simd.splat(st.memory[0])
+    let mut last_r: Four = simd.splat(st.memory[1])
     for k in 0u64 .. n / 4 {
-        let l: Four = inline.lanes(st.line, left + 4 * k)
-        let r: Four = inline.lanes(st.line, right + 4 * k)
-        let low: Four = simd.shuffle(l, r, [0, 4, 1, 5])
-        let high: Four = simd.shuffle(l, r, [2, 6, 3, 7])
-        let a = simd.add(low, mem)
-        let b = simd.add(simd.shuffle(low, low, [2, 3, 6, 7]), simd.mul(a, keep))
-        let c = simd.add(high, simd.mul(b, keep))
-        let d = simd.add(simd.shuffle(high, high, [2, 3, 6, 7]), simd.mul(c, keep))
-        mem = simd.mul(d, keep)
-        let ab: Four = simd.shuffle(a, b, [0, 1, 4, 5])
-        let cd: Four = simd.shuffle(c, d, [0, 1, 4, 5])
-        let mut v = simd.mul(ab, wide)
-        let mut w = simd.mul(cd, wide)
+        let mut l: Four = inline.lanes(st.line, left + 4 * k)
+        l = simd.add(l, simd.mul(simd.shuffle(zero, l, [0, 4, 5, 6]), keep))
+        l = simd.add(l, simd.mul(simd.shuffle(zero, l, [0, 1, 4, 5]), twice))
+        l = simd.add(l, simd.mul(last_l, fade))
+        last_l = simd.mul(simd.shuffle(l, l, [3, 3, 3, 3]), keep)
+        let mut r: Four = inline.lanes(st.line, right + 4 * k)
+        r = simd.add(r, simd.mul(simd.shuffle(zero, r, [0, 4, 5, 6]), keep))
+        r = simd.add(r, simd.mul(simd.shuffle(zero, r, [0, 1, 4, 5]), twice))
+        r = simd.add(r, simd.mul(last_r, fade))
+        last_r = simd.mul(simd.shuffle(r, r, [3, 3, 3, 3]), keep)
+        let mut v = simd.mul((simd.shuffle(l, r, [0, 4, 1, 5]) : Four), wide)
+        let mut w = simd.mul((simd.shuffle(l, r, [2, 6, 3, 7]) : Four), wide)
         if accumulate {
             v = simd.add(v, inline.lanes(output, at + 8 * k))
             w = simd.add(w, inline.lanes(output, at + 8 * k + 4))
@@ -215,8 +218,8 @@ fn emphasis_stereo(
         inline.set_lanes(mut output, at + 8 * k, v)
         inline.set_lanes(mut output, at + 8 * k + 4, w)
     }
-    st.memory[0] = settled(simd.extract(mem, 0))
-    st.memory[1] = settled(simd.extract(mem, 1))
+    st.memory[0] = settled(simd.extract(last_l, 0))
+    st.memory[1] = settled(simd.extract(last_r, 0))
 }
 
 fn emphasis(
