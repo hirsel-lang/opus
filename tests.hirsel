@@ -463,36 +463,30 @@ fn law_invalid_frame_size_refused_before_native(
     for i in 0u64 .. 19 {
         let s = invalid_sizes[i]
         let pcm16 = zero_bytes(s * 2)
-        match opus_native.encode(mut enc, pcm16, mut out) {
-            Error(BadArg) => {},
-            _ => fail("encode accepted invalid i16 frame size"),
+        let Error(BadArg) = opus_native.encode(mut enc, pcm16, mut out) else {
+            fail("encode accepted invalid i16 frame size")
         }
         let pcm32 = zero_bytes(s * 4)
-        match opus_native.encode_f32(mut enc, pcm32, mut out) {
-            Error(BadArg) => {},
-            _ => fail("encode_f32 accepted invalid f32 frame size"),
+        let Error(BadArg) = opus_native.encode_f32(mut enc, pcm32, mut out) else {
+            fail("encode_f32 accepted invalid f32 frame size")
         }
         let mut plc16 = zero_bytes(s * 2)
-        match opus_native.decode(mut dec, None, mut plc16) {
-            Error(BadArg) => {},
-            _ => fail("decode PLC accepted invalid i16 frame size"),
+        let Error(BadArg) = opus_native.decode(mut dec, None, mut plc16) else {
+            fail("decode PLC accepted invalid i16 frame size")
         }
         let mut plc32 = zero_bytes(s * 4)
-        match opus_native.decode_f32(mut dec, None, mut plc32) {
-            Error(BadArg) => {},
-            _ => fail("decode_f32 PLC accepted invalid f32 frame size"),
+        let Error(BadArg) = opus_native.decode_f32(mut dec, None, mut plc32) else {
+            fail("decode_f32 PLC accepted invalid f32 frame size")
         }
     }
     // Odd/non-stride byte lengths must also be refused before native code runs.
     let odd16 = zero_bytes(1919)
-    match opus_native.encode(mut enc, odd16, mut out) {
-        Error(BadArg) => {},
-        _ => fail("encode accepted non-stride i16 byte length"),
+    let Error(BadArg) = opus_native.encode(mut enc, odd16, mut out) else {
+        fail("encode accepted non-stride i16 byte length")
     }
     let odd32 = zero_bytes(3838)
-    match opus_native.encode_f32(mut enc, odd32, mut out) {
-        Error(BadArg) => {},
-        _ => fail("encode_f32 accepted non-stride f32 byte length"),
+    let Error(BadArg) = opus_native.encode_f32(mut enc, odd32, mut out) else {
+        fail("encode_f32 accepted non-stride f32 byte length")
     }
     // All 6 valid frame sizes must encode and decode cleanly.
     for i in 0u64 .. 6 {
@@ -528,11 +522,11 @@ fn law_ctls_typed_errors_and_unaligned_views(
             fail("error_from_code / error_code mismatch")
         }
     }
-    match opus_native.error_from_code(-99) {
-        Unknown(c) => if c != -99 {
-            fail("unknown error code lost value")
-        },
-        _ => fail("unknown error code mapped to known variant"),
+    let Unknown(c) = opus_native.error_from_code(-99) else {
+        fail("unknown error code mapped to known variant")
+    }
+    if c != -99 {
+        fail("unknown error code lost value")
     }
     let mut enc = opus_native.encoder(f, Mono)?
     let mut dec = opus_native.decoder(f, Mono)?
@@ -543,40 +537,33 @@ fn law_ctls_typed_errors_and_unaligned_views(
     opus_native.set_dtx(mut enc, true)?
     opus_native.set_packet_loss_percent(mut enc, 15)?
     // Invalid CTL values return Error(BadArg).
-    match opus_native.set_complexity(mut enc, 11) {
-        Error(BadArg) => {},
-        _ => fail("complexity 11 not rejected as BadArg"),
+    let Error(BadArg) = opus_native.set_complexity(mut enc, 11) else {
+        fail("complexity 11 not rejected as BadArg")
     }
-    match opus_native.set_complexity(mut enc, -1) {
-        Error(BadArg) => {},
-        _ => fail("complexity -1 not rejected as BadArg"),
+    let Error(BadArg) = opus_native.set_complexity(mut enc, -1) else {
+        fail("complexity -1 not rejected as BadArg")
     }
-    match opus_native.set_packet_loss_percent(mut enc, 101) {
-        Error(BadArg) => {},
-        _ => fail("packet loss 101 not rejected as BadArg"),
+    let Error(BadArg) = opus_native.set_packet_loss_percent(mut enc, 101) else {
+        fail("packet loss 101 not rejected as BadArg")
     }
-    match opus_native.set_bitrate(mut enc, 0) {
-        Error(BadArg) => {},
-        _ => fail("bitrate 0 not rejected as BadArg"),
+    let Error(BadArg) = opus_native.set_bitrate(mut enc, 0) else {
+        fail("bitrate 0 not rejected as BadArg")
     }
     opus_native.set_decoder_complexity(mut dec, 4)?
-    match opus_native.set_decoder_complexity(mut dec, 11) {
-        Error(BadArg) => {},
-        _ => fail("decoder complexity 11 not rejected as BadArg"),
+    let Error(BadArg) = opus_native.set_decoder_complexity(mut dec, 11) else {
+        fail("decoder complexity 11 not rejected as BadArg")
     }
     // Empty output buffer -> BufferTooSmall.
     let pcm16 = zero_bytes(960 * 2)
     let mut empty_out: Bytes = list.new()
-    match opus_native.encode(mut enc, pcm16, mut empty_out) {
-        Error(BufferTooSmall) => {},
-        _ => fail("empty encode output did not return BufferTooSmall"),
+    let Error(BufferTooSmall) = opus_native.encode(mut enc, pcm16, mut empty_out) else {
+        fail("empty encode output did not return BufferTooSmall")
     }
     // Empty Some(pkt) -> InvalidPacket.
     let mut dec_buf = zero_bytes(960 * 2)
     let empty_pkt: Bytes = list.new()
-    match opus_native.decode(mut dec, Some(take empty_pkt), mut dec_buf) {
-        Error(InvalidPacket) => {},
-        _ => fail("Some(empty) did not return InvalidPacket"),
+    let Error(InvalidPacket) = opus_native.decode(mut dec, Some(take empty_pkt), mut dec_buf) else {
+        fail("Some(empty) did not return InvalidPacket")
     }
     // Unaligned slice views (byte offset 1) must succeed cleanly for i16 and f32.
     let padded16 = zero_bytes(960 * 2 + 1)
@@ -1079,7 +1066,7 @@ fn law_decoder_reset_zero_alloc_and_bit_identical(
             }
             matched
         },
-        _ => false,
+        Ok(Ok(_)) | Error(_) => false,
     }
     if !released_refused {
         fail("resetting a released decoder handle did not refuse with foreign handle released")

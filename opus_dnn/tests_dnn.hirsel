@@ -52,14 +52,14 @@ fn law_dred_recovery(f: Foreign[opus_dnn.Opus]) -> Result[(), opus_dnn.Error] {
     let mut enc = opus_dnn.encoder(f, Mono)?
     let mut dec = opus_dnn.decoder(f, Mono)?
     opus_dnn.set_dred_duration(mut enc, opus_dnn.DRED_MAX_DURATION_FRAMES)?
-    match opus_dnn.set_dred_duration(mut enc, opus_dnn.DRED_MAX_DURATION_FRAMES + 1) {
-        Error(BadArg) => {},
-        _ => fail("DRED duration past DRED_MAX_FRAMES not rejected as BadArg"),
+    let Error(
+        BadArg,
+    ) = opus_dnn.set_dred_duration(mut enc, opus_dnn.DRED_MAX_DURATION_FRAMES + 1) else {
+        fail("DRED duration past DRED_MAX_FRAMES not rejected as BadArg")
     }
     opus_dnn.set_decoder_complexity(mut dec, 10)?
-    match opus_dnn.set_decoder_complexity(mut dec, 11) {
-        Error(BadArg) => {},
-        _ => fail("decoder complexity 11 not rejected as BadArg"),
+    let Error(BadArg) = opus_dnn.set_decoder_complexity(mut dec, 11) else {
+        fail("decoder complexity 11 not rejected as BadArg")
     }
     let input = chord_i16(20)
     let (got16, got32, plc, _) = recover_dred_burst(f, input)?
