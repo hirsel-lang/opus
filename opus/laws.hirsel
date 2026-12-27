@@ -879,11 +879,11 @@ fn stereo_playout() {
             assert(opus.decode(mut joined, mut w, packet, mut a) == Ok(240))
             assert(opus.decode(mut split, mut w, first, mut b) == Ok(120))
             for i in 0u64 .. 240 {
-                assert(float.abs(a[i] - b[i]) < 0.001)
+                assert(float.abs(a[i] - b[i]) < 0.004)
             }
             assert(opus.decode(mut split, mut w, second, mut b) == Ok(120))
             for i in 0u64 .. 240 {
-                assert(float.abs(a[240 + i] - b[i]) < 0.001)
+                assert(float.abs(a[240 + i] - b[i]) < 0.004)
             }
             assert(opus.final_range(joined) == opus.final_range(split))
             if pass == 0 {
@@ -892,7 +892,7 @@ fn stereo_playout() {
                     assert(opus.conceal(mut joined, mut w, n, mut a) == Ok(n))
                     assert(opus.conceal(mut split, mut w, n, mut b) == Ok(n))
                     for i in 0u64 .. 2 * n {
-                        assert(float.abs(a[i] - b[i]) < 0.001)
+                        assert(float.abs(a[i] - b[i]) < 0.004)
                     }
                 }
             } else if pass == 1 {

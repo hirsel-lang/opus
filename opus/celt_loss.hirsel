@@ -430,15 +430,24 @@ fn periodic(
 ) noalloc {
     let lag = st.lag
     if st.loss == 0 {
-        for i in 0u64 .. 1024 {
-            let v = st.line[c * LINE + 1024 + i]
-            s.x[i] = if i < 120 {
-                v * WINDOW[i]
-            } else if i >= 904 {
-                v * WINDOW[1023 - i]
-            } else {
-                v
-            }
+        let base = c * LINE + 1024
+        for group in 0u64 .. 15 {
+            let i = group * 8
+            let samples: Eight = inline.lanes(st.line, base + i)
+            let window: Eight = inline.lanes(WINDOW, i)
+            inline.set_lanes(mut s.x, i, simd.mul(samples, window))
+        }
+        for group in 0u64 .. 98 {
+            let i = 120 + group * 8
+            let samples: Eight = inline.lanes(st.line, base + i)
+            inline.set_lanes(mut s.x, i, samples)
+        }
+        for group in 0u64 .. 15 {
+            let i = 904 + group * 8
+            let window: Eight = inline.lanes(WINDOW, 112 - group * 8)
+            let reversed: Eight = simd.shuffle(window, window, [7, 6, 5, 4, 3, 2, 1, 0])
+            let samples: Eight = inline.lanes(st.line, base + i)
+            inline.set_lanes(mut s.x, i, simd.mul(samples, reversed))
         }
         let a = prediction(s.x, 24)
         for k in 0u64 .. 24 {
@@ -452,10 +461,15 @@ fn periodic(
         a[k] = st.lpc[24 * c + k]
     }
     let mut peak = 0u32
-    for j in 0u64 .. len + 24 {
-        let v = st.line[c * LINE + 2024 - len + j]
-        s.x[j] = v
-        peak = order.max(peak, float.to_bits32(v) & 0x7fffffffu32)
+    for group in 0u64 .. (len + 24) / 8 {
+        let v: Eight = inline.lanes(st.line, c * LINE + 2024 - len + group * 8)
+        inline.set_lanes(mut s.x, group * 8, v)
+        let bits: Bits = simd.to_bits(v)
+        let amplitude: Bits = (bits << 1) >> 1
+        let zero: Bits = simd.splat(0)
+        if simd.any(~simd.eq(amplitude, zero)) {
+            peak = 1
+        }
     }
     let silent = peak == 0
     if silent {
@@ -468,21 +482,31 @@ fn periodic(
     advance(mut st.line, c, n)
     let from = c * LINE + HISTORY - n
     let mut mem = st.memory[c]
-    let mut i = 0u64
-    while i < n {
-        let v = s.x[i + 24]
-        st.line[from + i] = v
-        let value = v + mem
-        mem = value * 0.850006103515625
-        let sample = value * SCALE
-        output[at + i * stride + c] = sample
-        i += 1
-        if silent && float.eq(mem, value) {
-            for j in i .. n {
-                st.line[from + j] = 0.0
-                output[at + j * stride + c] = sample
+    if silent {
+        let mut i = 0u64
+        while i < n {
+            let v = 0.0f32
+            st.line[from + i] = v
+            let value = v + mem
+            mem = value * 0.850006103515625
+            let sample = value * SCALE
+            output[at + i * stride + c] = sample
+            i += 1
+            if float.eq(mem, value) {
+                for j in i .. n {
+                    st.line[from + j] = 0.0
+                    output[at + j * stride + c] = sample
+                }
+                break
             }
-            break
+        }
+    } else {
+        for i in 0u64 .. n {
+            let v = s.x[i + 24]
+            st.line[from + i] = v
+            let value = v + mem
+            mem = value * 0.850006103515625
+            output[at + i * stride + c] = value * SCALE
         }
     }
     st.memory[c] = mem
