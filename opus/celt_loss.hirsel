@@ -481,8 +481,25 @@ fn periodic(
             simd.sub(v, comb(st.line, tail_at + 8 * k, st.filters.current)),
         )
     }
-    for i in 0u64 .. 60 {
-        st.line[tail_at + i] = WINDOW[i] * s.x[119 - i] + WINDOW[119 - i] * s.x[i]
+    for k in 0u64 .. 15 {
+        let i = 4 * k
+        let near: Four = inline.lanes(s.x, i)
+        let far: Four = simd.shuffle(
+            inline.lanes(s.x, 116 - i),
+            inline.lanes(s.x, 116 - i),
+            [3, 2, 1, 0],
+        )
+        let near_window: Four = inline.lanes(WINDOW, i)
+        let far_window: Four = simd.shuffle(
+            inline.lanes(WINDOW, 116 - i),
+            inline.lanes(WINDOW, 116 - i),
+            [3, 2, 1, 0],
+        )
+        inline.set_lanes(
+            mut st.line,
+            tail_at + i,
+            simd.add(simd.mul(near_window, far), simd.mul(far_window, near)),
+        )
     }
 }
 
