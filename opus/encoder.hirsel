@@ -51,7 +51,6 @@ pub opaque type EncodeScratch {
     error: Inline[f32, 42],
     size: Inline[f32, 176],
     twice: Inline[f32, 176],
-    ratio: Inline[f32, 176],
     y: Inline[u32, 176],
     left: i64,
     writer: entropy.Writer
@@ -81,7 +80,6 @@ pub fn encode_scratch() -> EncodeScratch noalloc {
         error: [0.0; 42],
         size: [0.0; 176],
         twice: [0.0; 176],
-        ratio: [0.0; 176],
         y: [0; 176],
         left: 0,
         writer: entropy.writer(),

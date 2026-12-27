@@ -30,41 +30,101 @@
 // NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-// Search the signed L1 sphere by adding the pulse which maximizes the
-// squared cosine with the input. The sign of a component never changes.
-// Compare ratios by cross multiplication to avoid a divide per candidate.
+// Place count pulses so that the squared cosine with the input is as large as it can cheaply be.
+// The sign of a component never changes. When there are many pulses, first round the input down
+// onto the pyramid; the few pulses left then go one at a time to the place that gains most.
+// twice holds one more than twice the pulses in each place, which is what one more adds to norm.
 fn quantize(mut w: EncodeScratch, at: u64, n: u64, count: u64) noalloc {
     let blocks = (n + 7) / 8
+    let mut sums: Eight = simd.splat(0.0)
     for b in 0u64 .. blocks {
+        let past = 8 * b + 8 - order.min(n, 8 * b + 8)
         let v: Eight = inline.lanes(w.t.freq, at + 8 * b)
-        inline.set_lanes(mut w.size, 8 * b, simd.abs(v))
-        inline.set_lanes(mut w.twice, 8 * b, (simd.splat(1.0) : Eight))
+        let size = simd.mul(simd.abs(v), inline.lanes(INSIDE, past))
+        inline.set_lanes(mut w.size, 8 * b, size)
+        inline.set_lanes(mut w.twice, 8 * b, (inline.lanes(OUTSIDE, past) : Eight))
         inline.set_lanes(mut w.y, 8 * b, (simd.splat(0) : Bits))
-    }
-    // Places past the end never win.
-    for j in n .. 8 * blocks {
-        w.size[j] = 0.0
-        w.twice[j] = 1000000000000000000000000000000.0
-    }
-    if blocks == 1 {
-        quantize_short(mut w, n, count)
-        return
+        sums = simd.add(sums, size)
     }
     let mut dot = 0.0f32
     let mut norm = 0.0f32
-    for p in 0u64 .. count {
-        let best = match clear_best(mut w, blocks, dot, norm) {
-            Some(j) => j,
-            None => first_best(w, n, dot, norm),
+    let mut left = count
+    if count > n / 2 {
+        let mut total = simd.sum(sums)
+        // The input keeps its own scale, so only silence or overflow leaves no direction to follow.
+        // Then put every pulse in the first place.
+        if !(float.lt(0.000000000000001, total) && float.lt(total, 1000000000000000.0)) {
+            for b in 0u64 .. blocks {
+                inline.set_lanes(mut w.size, 8 * b, (simd.splat(0.0) : Eight))
+            }
+            w.size[0] = 1.0
+            total = 1.0
         }
-        dot += w.size[best]
-        norm += w.twice[best]
-        let b = best / 8 * 8
-        let more: Eight = inline.lanes(PULSE, 8 + b - best)
-        inline.set_lanes(mut w.twice, b, simd.add(more, inline.lanes(w.twice, b)))
-        w.y[best] += 1
+        // Less than one pulse too many before rounding down, so never too many after it.
+        let scale: Eight = simd.splat((real(count) + 0.8) / total)
+        let whole: Eight = simd.splat(WHOLE)
+        let one: Eight = simd.splat(1.0)
+        let mut dots: Eight = simd.splat(0.0)
+        let mut norms: Eight = simd.splat(0.0)
+        let mut pulses: Eight = simd.splat(0.0)
+        for b in 0u64 .. blocks {
+            let size: Eight = inline.lanes(w.size, 8 * b)
+            let share = simd.mul(size, scale)
+            let near = simd.sub(simd.add(share, whole), whole)
+            let y = simd.select(simd.lt(share, near), simd.sub(near, one), near)
+            let bits: Bits = simd.wrapping_sub(
+                simd.to_bits(simd.add(y, whole)),
+                simd.to_bits(whole),
+            )
+            inline.set_lanes(mut w.y, 8 * b, bits)
+            let twice: Eight = inline.lanes(w.twice, 8 * b)
+            inline.set_lanes(mut w.twice, 8 * b, simd.add(twice, simd.add(y, y)))
+            dots = simd.add(dots, simd.mul(size, y))
+            norms = simd.add(norms, simd.mul(y, y))
+            pulses = simd.add(pulses, y)
+        }
+        dot = simd.sum(dots)
+        norm = simd.sum(norms)
+        left -= int.widen(float.to_bits32(simd.sum(pulses) + WHOLE) - float.to_bits32(WHOLE))
+    }
+    if blocks == 1 {
+        place_short(mut w, left, dot, norm)
+    } else {
+        place(mut w, blocks, left, dot, norm)
     }
 }
+
+// From here on neighbouring f32 values are one apart, so adding this rounds to a whole number.
+const WHOLE: f32 = 8388608.0
+
+// Read from the number of lanes past the end of the band on.
+const INSIDE: Inline[
+    f32,
+    16,
+] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+// The same, but large past the end, so that those places never win.
+const OUTSIDE: Inline[
+    f32,
+    16,
+] = [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1000000000000000000000000000000.0,
+    1000000000000000000000000000000.0,
+    1000000000000000000000000000000.0,
+    1000000000000000000000000000000.0,
+    1000000000000000000000000000000.0,
+    1000000000000000000000000000000.0,
+    1000000000000000000000000000000.0,
+    1000000000000000000000000000000.0,
+]
 
 // Read from 8 - j on, only lane j is set.
 const PULSE: Inline[
@@ -72,26 +132,51 @@ const PULSE: Inline[
     16,
 ] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
-// The same search over at most eight places, which one vector holds.
-fn quantize_short(mut w: EncodeScratch, n: u64, count: u64) noalloc {
+fn place(mut w: EncodeScratch, blocks: u64, left: u64, start: f32, start_norm: f32) noalloc {
+    let mut dot = start
+    let mut norm = start_norm
+    for _ in 0u64 .. left {
+        let dots: Eight = simd.splat(dot)
+        let norms: Eight = simd.splat(norm)
+        let mut top: Eight = simd.splat(-1.0)
+        let mut from: Eight = simd.splat(0.0)
+        for b in 0u64 .. blocks {
+            let xy = simd.add(dots, inline.lanes(w.size, 8 * b))
+            let yy = simd.add(norms, inline.lanes(w.twice, 8 * b))
+            let ratio = simd.div(simd.mul(xy, xy), yy)
+            let more = simd.lt(top, ratio)
+            let here: Eight = simd.splat(real(8 * b))
+            from = simd.select(more, here, from)
+            top = simd.select(more, ratio, top)
+        }
+        let lane: u64 = int
+            .widen(int.trailing_zeros(simd.bitmask(simd.eq(top, simd.splat(largest(top))))))
+        let mut froms: Inline[f32, 8] = [0.0; 8]
+        inline.set_lanes(mut froms, 0, from)
+        let best = int.widen(float.to_bits32(froms[lane] + WHOLE) - float.to_bits32(WHOLE)) + lane
+        dot += w.size[best]
+        norm += w.twice[best]
+        w.twice[best] += 2.0
+        w.y[best] += 1
+    }
+}
+
+// The same over at most eight places, which two vectors hold.
+fn place_short(mut w: EncodeScratch, left: u64, start: f32, start_norm: f32) noalloc {
     let low: Four = inline.lanes(w.size, 0)
     let high: Four = inline.lanes(w.size, 4)
     let mut lows: Four = inline.lanes(w.twice, 0)
     let mut highs: Four = inline.lanes(w.twice, 4)
-    let mut dot: Four = simd.splat(0.0)
-    let mut norm: Four = simd.splat(0.0)
-    for p in 0u64 .. count {
+    let mut dot: Four = simd.splat(start)
+    let mut norm: Four = simd.splat(start_norm)
+    for _ in 0u64 .. left {
         let a = simd.add(low, dot)
         let b = simd.add(high, dot)
         let first = simd.div(simd.mul(a, a), simd.add(lows, norm))
         let second = simd.div(simd.mul(b, b), simd.add(highs, norm))
-        let near = below_all(simd.select(simd.lt(first, second), second, first))
-        let close = simd.bitmask(simd.lt(near, first)) | simd.bitmask(simd.lt(near, second)) << 4
-        let best = if close == 0 || close & (close - 1) != 0 {
-            first_best(w, n, simd.extract(dot, 0), simd.extract(norm, 0))
-        } else {
-            int.widen(int.trailing_zeros(close))
-        }
+        let most = largest_four(simd.select(simd.lt(first, second), second, first))
+        let close = simd.bitmask(simd.eq(first, most)) | simd.bitmask(simd.eq(second, most)) << 4
+        let best: u64 = int.widen(int.trailing_zeros(close))
         dot = simd.add(dot, simd.splat(w.size[best]))
         norm = simd.add(norm, simd.splat(w.twice[best]))
         lows = simd.add(lows, inline.lanes(PULSE, 8 - best))
@@ -101,16 +186,12 @@ fn quantize_short(mut w: EncodeScratch, n: u64, count: u64) noalloc {
     }
 }
 
-// A little below the largest lane, or that lane itself when it is too small to compare safely,
-// so that no ratio passes.
-fn below_all(v: Four) -> Four noalloc {
+// The largest lane, in every lane.
+fn largest_four(v: Four) -> Four noalloc {
     let two: Four = simd.shuffle(v, v, [2, 3, 0, 1])
     let twos = simd.select(simd.lt(v, two), two, v)
     let one: Four = simd.shuffle(twos, twos, [1, 0, 3, 2])
-    let most = simd.select(simd.lt(twos, one), one, twos)
-    let near = simd.mul(most, simd.splat(0.999999))
-    let least: Four = simd.splat(0.00000000000000000001)
-    simd.select(simd.lt(near, least), most, near)
+    simd.select(simd.lt(twos, one), one, twos)
 }
 
 fn largest(v: Eight) -> f32 noalloc {
@@ -120,54 +201,6 @@ fn largest(v: Eight) -> f32 noalloc {
     let twos = simd.select(simd.lt(fours, two), two, fours)
     let one: Eight = simd.shuffle(twos, twos, [1, 1, 1, 1, 1, 1, 1, 1])
     simd.extract(simd.select(simd.lt(twos, one), one, twos), 0)
-}
-
-// The best place when its ratio stands clear of all others by more than the rounding of the
-// products in first_best, which then ends at the same place.
-fn clear_best(mut w: EncodeScratch, blocks: u64, dot: f32, norm: f32) -> Option[u64] noalloc {
-    let dots: Eight = simd.splat(dot)
-    let norms: Eight = simd.splat(norm)
-    let mut top: Eight = simd.splat(0.0)
-    for b in 0u64 .. blocks {
-        let xy = simd.add(dots, inline.lanes(w.size, 8 * b))
-        let yy = simd.add(norms, inline.lanes(w.twice, 8 * b))
-        let ratio = simd.div(simd.mul(xy, xy), yy)
-        inline.set_lanes(mut w.ratio, 8 * b, ratio)
-        top = simd.select(simd.lt(top, ratio), ratio, top)
-    }
-    let most = largest(top)
-    if float.lt(most, 0.00000000000000000001) {
-        return None
-    }
-    let near: Eight = simd.splat(most * 0.999999)
-    let mut best = NONE
-    for b in 0u64 .. blocks {
-        let close = simd.bitmask(simd.lt(near, inline.lanes(w.ratio, 8 * b)))
-        if close != 0 {
-            if best != NONE || close & (close - 1) != 0 {
-                return None
-            }
-            best = 8 * b + int.widen(int.trailing_zeros(close))
-        }
-    }
-    Some(best)
-}
-
-// The first place to win stays the best until a later one beats it.
-fn first_best(w: EncodeScratch, n: u64, dot: f32, norm: f32) -> u64 noalloc {
-    let mut best = 0u64
-    let mut num = -1.0f32
-    let mut den = 1.0f32
-    for j in 0u64 .. n {
-        let xy = dot + w.size[j]
-        let yy = norm + w.twice[j]
-        if float.lt(num * yy, xy * xy * den) {
-            best = j
-            num = xy * xy
-            den = yy
-        }
-    }
-    best
 }
 
 // Rank the suffix first and add the sign and magnitude offsets of the next
