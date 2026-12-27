@@ -34,6 +34,21 @@ hirsel lock .
 hirsel build bench_contained --release --frozen -o contained-bench
 ```
 
+## Linux x86-64 hardware, 27 December 2026
+
+The same eight packets and 8,192 calls on an i9-13900 performance core.
+Stock is Xiph 1.5.2 at -O3 with its default run-time CPU detection. Seven
+interleaved pairs on a shared host at load average 5, divided by 8,192:
+
+| Decoder | Median CPU µs/frame | Range µs/frame | User instructions/frame | Median user cycles/frame |
+| --- | ---: | ---: | ---: | ---: |
+| Native Hirsel | 18.5 | 17.9–19.9 | 332,800 | 80,700 |
+| Stock libopus | 16.6 | 16.5–17.4 | 297,800 | 73,800 |
+
+The seven native runs returned checksum 15137821009302, as before. Stock
+returned 15137821010327 because its SSE sums round in another order than
+the scalar build below. The sections below are records of older versions.
+
 ## Linux x86-64 hardware, 22 December 2026
 
 Intel Core i9-13900, CPU 8, shared build host with load average 20.75
