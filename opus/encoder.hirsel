@@ -71,8 +71,7 @@ pub fn reset_encoder(mut state: Encoder) noalloc {
 }
 
 pub fn encode_scratch() -> EncodeScratch noalloc {
-    let mut t = transform()
-    phase(mut t, 960)
+    let t = transform()
     EncodeScratch(
         t: t,
         samples: [0.0; 1080],
@@ -93,34 +92,37 @@ pub fn encoder_range(state: Encoder) -> u64 noalloc {
 // The conjugated FFT reuses the 480-point decoder butterflies. The
 // window covers 120 previous samples and 960 from the current input.
 fn analyze(mut t: Transform, x: Inline[f32, 1080]) noalloc {
+    let mut line: Inline[f32, 960] = [0.0; 960]
     for i in 0u64 .. 60 {
-        t.time[119 - i] = WINDOW[119 - i] * x[119 - i] - WINDOW[i] * x[i]
-        t.time[960 + i] = WINDOW[119 - i] * x[960 + i] + WINDOW[i] * x[1079 - i]
+        line[59 - i] = WINDOW[119 - i] * x[119 - i] - WINDOW[i] * x[i]
+        line[900 + i] = WINDOW[119 - i] * x[960 + i] + WINDOW[i] * x[1079 - i]
     }
-    for i in 120u64 .. 960 {
-        t.time[i] = x[i]
+    for i in 60u64 .. 900 {
+        line[i] = x[i + 60]
     }
-    for group in 0u64 .. 15 {
-        let base = group / 3 + 5 * (group % 3)
-        for j in 0u64 .. 32 {
-            let i = group * 32 + j
-            let a = t.time[60 + 2 * i]
-            let b = t.time[1019 - 2 * i]
-            let c = t.phase[2 * i]
-            let sn = t.phase[2 * i + 1]
-            let p = 2 * (base + 15 * REVERSE[j])
-            t.z[p] = sn * a - c * b
-            t.z[p + 1] = -(c * a + sn * b)
-        }
+    for k in 0u64 .. 120 {
+        let i = 4 * k
+        let a = evens(line, 2 * i)
+        let b = odds_back(line, 952 - 2 * i)
+        let w = phase(i)
+        inline.set_lanes(mut t.re, i, simd.sub(simd.mul(w.i, a), simd.mul(w.r, b)))
+        inline.set_lanes(mut t.im, i, simd.neg(simd.add(simd.mul(w.r, a), simd.mul(w.i, b))))
     }
-    fft(mut t, 480)
-    for i in 0u64 .. 480 {
-        let a = t.z[2 * i]
-        let b = -t.z[2 * i + 1]
-        let c = t.phase[2 * i]
-        let sn = t.phase[2 * i + 1]
-        t.freq[2 * i] = (c * a + sn * b) / 480.0
-        t.freq[959 - 2 * i] = (c * b - sn * a) / 480.0
+    fft(mut t, 0)
+    let size: Four = simd.splat(480.0)
+    for k in 0u64 .. 120 {
+        let i = 4 * k
+        let j = 476 - i
+        let a = point(t, i)
+        let b = point(t, j)
+        let w = phase(i)
+        let u = phase(j)
+        let up = simd.sub(simd.mul(w.r, a.r), simd.mul(w.i, a.i))
+        let down = simd.sub(simd.mul(u.r, simd.neg(b.i)), simd.mul(u.i, b.r))
+        let low: Four = simd.shuffle(up, down, [0, 7, 1, 6])
+        let high: Four = simd.shuffle(up, down, [2, 5, 3, 4])
+        inline.set_lanes(mut t.freq, 2 * i, simd.div(low, size))
+        inline.set_lanes(mut t.freq, 2 * i + 4, simd.div(high, size))
     }
 }
 

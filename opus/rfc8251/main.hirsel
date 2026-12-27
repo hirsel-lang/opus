@@ -78,7 +78,13 @@ fn run(
             Error(Unsupported(Celt)) => {
                 celt += 1
             },
-            Error(_) => return Error("testvector\(number) packet \(packets) failed to decode"),
+            Error(
+                opus.InvalidPacket
+                    | opus.BadDuration
+                    | opus.BadChannels
+                    | opus.BufferTooSmall
+                    | opus.NoHistory,
+            ) => return Error("testvector\(number) packet \(packets) failed to decode"),
         }
         packets += 1
         at += size

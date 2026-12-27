@@ -60,21 +60,29 @@ fn off() -> Filter noalloc {
     Filter(period: 15, gain: 0.0, taps: 0)
 }
 
+type Filters {
+    last: Filter,
+    current: Filter
+}
+
+const HISTORY: u64 = 2048
+
+const LINE: u64 = 2168
+
+// Each channel's line holds its last 2,048 samples, then 60 samples awaiting their window and
+// room to extrapolate.
 type CeltState {
     energy: Inline[f32, 42],
     prev: Inline[f32, 42],
     older: Inline[f32, 42],
-    overlap: Inline[f32, 120],
-    history: Inline[f32, 4096],
+    line: Inline[f32, 4336],
     loss: u64,
     noise: bool,
     lag: u64,
     lpc: Inline[f32, 48],
     background: Inline[f32, 42],
-    cursor: u64,
     memory: Inline[f32, 2],
-    last: Filter,
-    current: Filter,
+    filters: Filters,
     seed: u64
 }
 
@@ -83,17 +91,14 @@ fn new_celt() -> CeltState noalloc {
         energy: [0.0; 42],
         prev: [-28.0; 42],
         older: [-28.0; 42],
-        overlap: [0.0; 120],
-        history: [0.0; 4096],
+        line: [0.0; 4336],
         loss: 0,
         noise: true,
         lag: 0,
         lpc: [0.0; 48],
         background: [0.0; 42],
-        cursor: 0,
         memory: [0.0; 2],
-        last: off(),
-        current: off(),
+        filters: Filters(last: off(), current: off()),
         seed: 0,
     )
 }

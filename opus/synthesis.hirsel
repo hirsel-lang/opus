@@ -28,232 +28,6 @@
 // NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-type Transform {
-    freq: Inline[f32, 960],
-    time: Inline[f32, 1020],
-    phase: Inline[f32, 960],
-    z: Inline[f32, 960]
-}
-
-fn transform() -> Transform noalloc {
-    Transform(freq: [0.0; 960], time: [0.0; 1020], phase: [0.0; 960], z: [0.0; 960])
-}
-
-fn phase(mut t: Transform, n: u64) noalloc {
-    let size: f64 = float.from_int(n)
-    let step = 3.141592653589793 / size
-    let dc = std.float.cos(step)
-    let ds = std.float.sin(step)
-    let mut c = std.float.cos(step * 0.125)
-    let mut sn = std.float.sin(step * 0.125)
-    for i in 0u64 .. n / 2 {
-        t.phase[2 * i] = float.narrow(c)
-        t.phase[2 * i + 1] = float.narrow(-sn)
-        let next = dc * c - ds * sn
-        sn = ds * c + dc * sn
-        c = next
-    }
-}
-
-// The first two stages always have 5 and 3 inputs. Each root is
-// indexed directly, keeping the same summation order for every output.
-fn fft(mut t: Transform, n: u64) noalloc {
-    let mut tmp: Inline[f32, 6] = [0.0; 6]
-    for group in 0u64 .. n / 5 {
-        let p = group * 10
-        // The first stage has the same four nontrivial roots in every
-        // group. The last two are conjugates of the first two.
-        let c = COSINE[96]
-        let sn = COSINE[216]
-        let d = COSINE[192]
-        let ds = COSINE[312]
-        let x0 = t.z[p + 0]
-        let y0 = t.z[p + 1]
-        let x1 = t.z[p + 2]
-        let y1 = t.z[p + 3]
-        let x2 = t.z[p + 4]
-        let y2 = t.z[p + 5]
-        let x3 = t.z[p + 6]
-        let y3 = t.z[p + 7]
-        let x4 = t.z[p + 8]
-        let y4 = t.z[p + 9]
-        t.z[p + 0] = x0 + x1 + x2 + x3 + x4
-        t.z[p + 1] = y0 + y1 + y2 + y3 + y4
-        t.z[
-            p + 2
-        ] = x0
-            + (c * x1 - (sn) * y1)
-            + (d * x2 - (ds) * y2)
-            + (d * x3 - (-ds) * y3)
-            + (c * x4 - (-sn) * y4)
-        t.z[
-            p + 3
-        ] = y0
-            + ((sn) * x1 + c * y1)
-            + ((ds) * x2 + d * y2)
-            + ((-ds) * x3 + d * y3)
-            + ((-sn) * x4 + c * y4)
-        t.z[
-            p + 4
-        ] = x0
-            + (d * x1 - (ds) * y1)
-            + (c * x2 - (-sn) * y2)
-            + (c * x3 - (sn) * y3)
-            + (d * x4 - (-ds) * y4)
-        t.z[
-            p + 5
-        ] = y0
-            + ((ds) * x1 + d * y1)
-            + ((-sn) * x2 + c * y2)
-            + ((sn) * x3 + c * y3)
-            + ((-ds) * x4 + d * y4)
-        t.z[
-            p + 6
-        ] = x0
-            + (d * x1 - (-ds) * y1)
-            + (c * x2 - (sn) * y2)
-            + (c * x3 - (-sn) * y3)
-            + (d * x4 - (ds) * y4)
-        t.z[
-            p + 7
-        ] = y0
-            + ((-ds) * x1 + d * y1)
-            + ((sn) * x2 + c * y2)
-            + ((-sn) * x3 + c * y3)
-            + ((ds) * x4 + d * y4)
-        t.z[
-            p + 8
-        ] = x0
-            + (c * x1 - (-sn) * y1)
-            + (d * x2 - (-ds) * y2)
-            + (d * x3 - (ds) * y3)
-            + (c * x4 - (sn) * y4)
-        t.z[
-            p + 9
-        ] = y0
-            + ((-sn) * x1 + c * y1)
-            + ((-ds) * x2 + d * y2)
-            + ((ds) * x3 + d * y3)
-            + ((sn) * x4 + c * y4)
-    }
-    for group in 0u64 .. n / 15 {
-        for j in 0u64 .. 5 {
-            let p = group * 30 + 2 * j
-            for out in 0u64 .. 3 {
-                let idx = (j + 5 * out) * 32
-                let k = (idx * 2) % 480
-                let c = COSINE[idx]
-                let sn = COSINE[idx + 120]
-                let d = COSINE[k]
-                let ds = COSINE[k + 120]
-                let a = t.z[p] + (c * t.z[p + 10] - sn * t.z[p + 11])
-                let b = t.z[p + 1] + (sn * t.z[p + 10] + c * t.z[p + 11])
-                tmp[2 * out] = a + (d * t.z[p + 20] - ds * t.z[p + 21])
-                tmp[2 * out + 1] = b + (ds * t.z[p + 20] + d * t.z[p + 21])
-            }
-            for k in 0u64 .. 3 {
-                t.z[p + 10 * k] = tmp[2 * k]
-                t.z[p + 10 * k + 1] = tmp[2 * k + 1]
-            }
-        }
-    }
-    // A radix-two butterfly needs just one complex multiplication.
-    let mut step = 15u64
-    while step < n {
-        let scale = 240 / step
-        for group in 0u64 .. n / (step * 2) {
-            for j in 0u64 .. step {
-                let p = 4 * step * group + 2 * j
-                let q = p + 2 * step
-                let c = COSINE[scale * j]
-                let sn = COSINE[scale * j + 120]
-                let a = t.z[p]
-                let b = t.z[p + 1]
-                let x = c * t.z[q] - sn * t.z[q + 1]
-                let y = sn * t.z[q] + c * t.z[q + 1]
-                t.z[p] = a + x
-                t.z[p + 1] = b + y
-                t.z[q] = a - x
-                t.z[q + 1] = b - y
-            }
-        }
-        step *= 2
-    }
-}
-
-// Five reversed low bits cover every length from 60 through 480.
-const REVERSE: Inline[
-    u64,
-    32,
-] = [
-    0,
-    16,
-    8,
-    24,
-    4,
-    20,
-    12,
-    28,
-    2,
-    18,
-    10,
-    26,
-    6,
-    22,
-    14,
-    30,
-    1,
-    17,
-    9,
-    25,
-    5,
-    21,
-    13,
-    29,
-    3,
-    19,
-    11,
-    27,
-    7,
-    23,
-    15,
-    31,
-]
-
-fn inverse(mut t: Transform, n: u64, block: u64, stride: u64) noalloc {
-    let at = block * n
-    let span = n / 30
-    let scale = 32 / span
-    for group in 0u64 .. 15 {
-        let base = group / 3 + 5 * (group % 3)
-        for j in 0u64 .. span {
-            let i = group * span + j
-            let a = t.freq[block + 2 * i * stride]
-            let b = t.freq[block + (n - 1 - 2 * i) * stride]
-            let c = t.phase[2 * i]
-            let sn = t.phase[2 * i + 1]
-            let p = 2 * (base + 15 * REVERSE[j * scale])
-            t.z[p] = a * c - b * sn
-            t.z[p + 1] = b * c + a * sn
-        }
-    }
-    fft(mut t, n / 2)
-    for i in 0u64 .. n / 2 {
-        let a = t.z[2 * i + 1]
-        let b = t.z[2 * i]
-        let c = t.phase[2 * i]
-        let sn = t.phase[2 * i + 1]
-        t.time[at + 60 + 2 * i] = a * c + b * sn
-        t.time[at + 60 + n - 1 - 2 * i] = a * sn - b * c
-    }
-    for i in 0u64 .. 60 {
-        let a = t.time[at + i]
-        let b = t.time[at + 119 - i]
-        t.time[at + i] = WINDOW[119 - i] * a - WINDOW[i] * b
-        t.time[at + 119 - i] = WINDOW[i] * a + WINDOW[119 - i] * b
-    }
-}
-
 const TAPS: Inline[
     f32,
     9,
@@ -269,60 +43,96 @@ const TAPS: Inline[
     0.0,
 ]
 
-fn comb(st: CeltState, c: u64, pos: u64, filter: Filter) -> f32 noalloc {
-    if float.eq(filter.gain, 0.0) {
-        return 0.0
+// Make room for n samples at the end of one channel's history.
+fn advance(mut line: Inline[f32, 4336], c: u64, n: u64) noalloc {
+    let base = c * LINE
+    for k in 0u64 .. (LINE - n) / 8 {
+        let v: Eight = inline.lanes(line, base + n + 8 * k)
+        inline.set_lanes(mut line, base + 8 * k, v)
     }
-    let p = pos + 2048 - filter.period
-    let base = c * 2048
-    let g = filter.taps * 3
-    let a = st.history[base + p % 2048]
-    let b = st.history[base + (p - 1) % 2048] + st.history[base + (p + 1) % 2048]
-    let d = st.history[base + (p - 2) % 2048] + st.history[base + (p + 2) % 2048]
-    filter.gain * (a * TAPS[g] + b * TAPS[g + 1] + d * TAPS[g + 2])
 }
 
-fn filter_samples(
-    mut st: CeltState,
-    t: Transform,
-    f: Frame,
-    c: u64,
-    channels: u64,
-    at: u64,
-    mut output: Inline[f32, 11520],
-) noalloc {
-    let mut mem = st.memory[c]
-    let filtered = !f.lost
-        && !(
-            float.eq(st.last.gain, 0.0)
-                && float.eq(st.current.gain, 0.0)
-                && float.eq(f.post.gain, 0.0)
+// Eight samples of the pitch filter. The shortest period is 15, so they only read finished ones.
+fn comb(line: Inline[f32, 4336], at: u64, filter: Filter) -> Eight noalloc {
+    if float.eq(filter.gain, 0.0) {
+        return simd.splat(0.0)
+    }
+    let p = at - filter.period
+    let g = filter.taps * 3
+    let a: Eight = inline.lanes(line, p)
+    let b0: Eight = inline.lanes(line, p - 1)
+    let b1: Eight = inline.lanes(line, p + 1)
+    let d0: Eight = inline.lanes(line, p - 2)
+    let d1: Eight = inline.lanes(line, p + 2)
+    let b = simd.add(b0, b1)
+    let d = simd.add(d0, d1)
+    let near = simd.add(simd.mul(a, simd.splat(TAPS[g])), simd.mul(b, simd.splat(TAPS[g + 1])))
+    simd.mul(simd.splat(filter.gain), simd.add(near, simd.mul(d, simd.splat(TAPS[g + 2]))))
+}
+
+fn cross(mut line: Inline[f32, 4336], at: u64, old: Filter, new: Filter) noalloc {
+    let one: Eight = simd.splat(1.0)
+    for k in 0u64 .. 15 {
+        let w: Eight = inline.lanes(WINDOW, 8 * k)
+        let rise = simd.mul(w, w)
+        let mix = simd.add(
+            simd.mul(simd.sub(one, rise), comb(line, at + 8 * k, old)),
+            simd.mul(rise, comb(line, at + 8 * k, new)),
         )
-    for i in 0u64 .. 120 * f.m {
-        let p = (st.cursor + i) % 2048
-        let mut sample = t.time[i]
-        if filtered {
-            if i < 120 {
-                let w = WINDOW[i] * WINDOW[i]
-                sample += (1.0 - w) * comb(st, c, p, st.last) + w * comb(st, c, p, st.current)
-            } else if i < 240 {
-                let w = WINDOW[i - 120] * WINDOW[i - 120]
-                sample += (1.0 - w) * comb(st, c, p, st.current) + w * comb(st, c, p, f.post)
-            } else {
-                sample += comb(st, c, p, f.post)
-            }
-        }
-        st.history[c * 2048 + p] = sample
-        let value = sample + mem
-        mem = value * 0.850006103515625
-        let pos = at + i * channels + c
-        if !f.accumulate {
-            output[pos] = value / 32768.0
-        } else {
-            output[pos] += value / 32768.0
+        inline.set_lanes(mut line, at + 8 * k, simd.add(mix, inline.lanes(line, at + 8 * k)))
+    }
+}
+
+fn postfilter(mut line: Inline[f32, 4336], at: u64, n: u64, st: Filters, next: Filter) noalloc {
+    if float.eq(st.last.gain, 0.0) && float.eq(st.current.gain, 0.0) && float.eq(next.gain, 0.0) {
+        return
+    }
+    cross(mut line, at, st.last, st.current)
+    if n > 120 {
+        cross(mut line, at + 120, st.current, next)
+        for k in 30u64 .. n / 8 {
+            let v = simd.add(comb(line, at + 8 * k, next), inline.lanes(line, at + 8 * k))
+            inline.set_lanes(mut line, at + 8 * k, v)
         }
     }
-    st.memory[c] = mem
+}
+
+const SCALE: f32 = 0.000030517578125
+
+fn emphasis(
+    mut st: CeltState,
+    n: u64,
+    channels: u64,
+    at: u64,
+    accumulate: bool,
+    mut output: Inline[f32, 11520],
+) noalloc {
+    for c in 0u64 .. channels {
+        let from = c * LINE + HISTORY - n
+        let mut mem = st.memory[c]
+        for i in 0u64 .. n {
+            let value = st.line[from + i] + mem
+            mem = value * 0.850006103515625
+            let pos = at + i * channels + c
+            output[pos] = if accumulate {
+                output[pos] + value * SCALE
+            } else {
+                value * SCALE
+            }
+        }
+        st.memory[c] = mem
+    }
+}
+
+fn scale(mut x: Inline[f32, 1920], from: u64, to: u64, gain: f32) noalloc {
+    let four = (to - from) / 4
+    let wide: Four = simd.splat(gain)
+    for k in 0u64 .. four {
+        inline.set_lanes(mut x, from + 4 * k, simd.mul(wide, inline.lanes(x, from + 4 * k)))
+    }
+    for j in from + 4 * four .. to {
+        x[j] *= gain
+    }
 }
 
 fn synthesis(
@@ -335,13 +145,12 @@ fn synthesis(
     mut output: Inline[f32, 11520],
 ) noalloc {
     let n = 120 * f.m
-    let blocks = if f.transient {
-        f.m
-    } else {
-        1u64
-    }
-    phase(mut t, n / blocks)
+    let first = f.m * EDGE[f.start]
+    let last = f.m * EDGE[f.end]
     for c in 0u64 .. f.channels {
+        for j in 0u64 .. first {
+            s.x[c * 960 + j] = 0.0
+        }
         for i in f.start .. f.end {
             let lg = std.float.min_f32(32.0, st.energy[21 * c + i] + MEAN[i])
             let gain = if f.silence {
@@ -349,44 +158,51 @@ fn synthesis(
             } else {
                 std.float.exp2_f32(lg)
             }
-            for j in f.m * EDGE[i] .. f.m * EDGE[i + 1] {
-                s.x[c * 960 + j] *= gain
-            }
+            scale(mut s.x, c * 960 + f.m * EDGE[i], c * 960 + f.m * EDGE[i + 1], gain)
+        }
+        for j in last .. n {
+            s.x[c * 960 + j] = 0.0
         }
     }
     for c in 0u64 .. channels {
-        for j in 0u64 .. f.m * EDGE[f.start] {
-            t.freq[j] = 0.0
-        }
-        for j in f.m * EDGE[f.start] .. f.m * EDGE[f.end] {
-            t.freq[j] = if channels == 1 && f.channels == 2 {
-                0.5 * (s.x[j] + s.x[j + 960])
-            } else {
-                s.x[960 * (c % f.channels) + j]
+        let from = 960 * (c % f.channels)
+        if channels == 1 && f.channels == 2 {
+            for j in first .. last {
+                s.x[j] = 0.5 * (s.x[j] + s.x[j + 960])
             }
         }
-        for j in f.m * EDGE[f.end] .. n {
-            t.freq[j] = 0.0
+        advance(mut st.line, c, n)
+        let to = c * LINE + HISTORY - n
+        if f.transient {
+            for b in 0u64 .. f.m {
+                for j in 0u64 .. 120 {
+                    t.freq[b * 120 + j] = s.x[from + b + j * f.m]
+                }
+            }
+            for b in 0u64 .. f.m {
+                inverse(mut st.line, to + b * 120, mut t, 3, b)
+            }
+        } else {
+            for k in 0u64 .. n / 8 {
+                let v: Eight = inline.lanes(s.x, from + 8 * k)
+                inline.set_lanes(mut t.freq, 8 * k, v)
+            }
+            inverse(mut st.line, to, mut t, 3 - f.lm, 0)
         }
-        for j in 0u64 .. 60 {
-            t.time[j] = st.overlap[c * 60 + j]
+        if !f.lost {
+            postfilter(mut st.line, to, n, st.filters, f.post)
         }
-        for b in 0u64 .. blocks {
-            inverse(mut t, n / blocks, b, blocks)
-        }
-        for j in 0u64 .. 60 {
-            st.overlap[c * 60 + j] = t.time[n + j]
-        }
-        filter_samples(mut st, t, f, c, channels, at, mut output)
     }
-    st.cursor = (st.cursor + n) % 2048
+    emphasis(mut st, n, channels, at, f.accumulate, mut output)
     if f.lost {
         return
     }
-    st.last = if f.lm == 0 {
-        st.current
-    } else {
-        f.post
-    }
-    st.current = f.post
+    st.filters = Filters(
+        last: if f.lm == 0 {
+            st.filters.current
+        } else {
+            f.post
+        },
+        current: f.post,
+    )
 }

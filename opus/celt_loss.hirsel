@@ -105,12 +105,11 @@ fn prediction(x: Inline[f32, 1920], n: u64) -> Inline[f32, 24] noalloc {
 // the two strongest candidates on the half-rate grid.
 fn pitch_lag(st: CeltState, mut s: Spectrum, channels: u64) -> u64 noalloc {
     for c in 0u64 .. channels {
-        let base = c * 2048
+        let base = c * LINE
         let mut left = 0.0f32
         for i in 0u64 .. 1024 {
-            let p = st.cursor + 2 * i
-            let mid = st.history[base + p % 2048]
-            let right = st.history[base + (p + 1) % 2048]
+            let mid = st.line[base + 2 * i]
+            let right = st.line[base + 2 * i + 1]
             let v = if c == 0 {
                 left
             } else {
@@ -355,7 +354,7 @@ fn periodic(
     let lag = st.lag
     if st.loss == 0 {
         for i in 0u64 .. 1024 {
-            let v = st.history[c * 2048 + (st.cursor + 1024 + i) % 2048]
+            let v = st.line[c * LINE + 1024 + i]
             s.x[i] = if i < 120 {
                 v * WINDOW[i]
             } else if i >= 904 {
@@ -379,7 +378,7 @@ fn periodic(
     }
     let mut peak = 0u32
     for j in 0u64 .. len + 24 {
-        let v = st.history[c * 2048 + (st.cursor + 2024 - len + j) % 2048]
+        let v = st.line[c * LINE + 2024 - len + j]
         s.x[j] = v
         peak = order.max(peak, float.to_bits32(v) & 0x7fffffffu32)
     }
@@ -392,19 +391,21 @@ fn periodic(
         let single = tail == 0 && peak < 0x7f800000u32
         extrapolate(mut s, a, len, lag, n, st.loss == 0, single)
     }
+    advance(mut st.line, c, n)
+    let from = c * LINE + HISTORY - n
     let mut mem = st.memory[c]
     let mut i = 0u64
     while i < n {
         let v = s.x[i + 24]
-        st.history[c * 2048 + (st.cursor + i) % 2048] = v
+        st.line[from + i] = v
         let value = v + mem
         mem = value * 0.850006103515625
-        let sample = value / 32768.0
+        let sample = value * SCALE
         output[at + i * stride + c] = sample
         i += 1
         if silent && float.eq(mem, value) {
             for j in i .. n {
-                st.history[c * 2048 + (st.cursor + j) % 2048] = 0.0
+                st.line[from + j] = 0.0
                 output[at + j * stride + c] = sample
             }
             break
@@ -412,18 +413,21 @@ fn periodic(
     }
     st.memory[c] = mem
     // Remove the postfilter before folding the extrapolated tail into
-    // the next inverse transform. Preserve the actual history for a burst.
+    // the next inverse transform.
+    let tail_at = c * LINE + HISTORY
     for i in 0u64 .. 120 {
-        let p = (st.cursor + n + i) % 2048
-        s.fold[i] = st.history[c * 2048 + p]
-        st.history[c * 2048 + p] = s.x[n + i + 24]
-        s.x[i] = s.x[n + i + 24] - comb(st, c, p, st.current)
+        st.line[tail_at + i] = s.x[n + i + 24]
     }
-    for i in 0u64 .. 120 {
-        st.history[c * 2048 + (st.cursor + n + i) % 2048] = s.fold[i]
+    for k in 0u64 .. 15 {
+        let v: Eight = inline.lanes(st.line, tail_at + 8 * k)
+        inline.set_lanes(
+            mut s.x,
+            8 * k,
+            simd.sub(v, comb(st.line, tail_at + 8 * k, st.filters.current)),
+        )
     }
     for i in 0u64 .. 60 {
-        st.overlap[c * 60 + i] = WINDOW[i] * s.x[119 - i] + WINDOW[119 - i] * s.x[i]
+        st.line[tail_at + i] = WINDOW[i] * s.x[119 - i] + WINDOW[119 - i] * s.x[i]
     }
 }
 
@@ -486,7 +490,6 @@ fn celt_loss(
         for c in 0u64 .. stride {
             periodic(mut st, mut w.spec, c, n, stride, at, mut w.output)
         }
-        st.cursor = (st.cursor + n) % 2048
     }
     st.loss = order.min(10000u64, st.loss + m)
 }

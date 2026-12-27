@@ -128,7 +128,7 @@ switching and other rates or durations remain open.
 
 The hot call is grant-free and checked `noalloc`. State holds 120 overlap
 samples, one pre-emphasis sample, a silence counter and a range word per
-channel. Scratch has 3,900 transform floats, 1,080 window samples, 960
+channel. Scratch has 3,840 transform floats, 1,080 window samples, 960
 right-channel coefficients, 42 energy residuals, 176 pulse counts, a
 130-entry ranking row and a 159-byte entropy buffer plus counters. These
 capacities exclude stack temporaries and the caller's PCM and packet.
@@ -234,10 +234,11 @@ at most 21 bands per channel and 960 samples per channel. A band has at most
 The pulse decoder stores one row of at most 130 counts. The FFT uses at most
 480 complex values. Short transforms share the same storage.
 
-Per stream, the main storage is 4,096 filtered samples, 120 overlap samples,
-48 predictor coefficients and 168 energy values, all `f32`. Scratch includes an 11,520-sample PCM staging
-area, two 1,920-value spectral arrays, 176 folding values and 3,900 transform
-values. These are array capacities, excluding metadata and stack temporaries.
+Per stream, the main storage is two lines of 2,168 samples, 48 predictor
+coefficients and 168 energy values, all `f32`. A line holds 2,048 filtered
+samples, then 60 overlap samples and room to extrapolate 60 more. Scratch
+includes an 11,520-sample PCM staging area, two 1,920-value spectral arrays,
+176 folding values and 3,840 transform values. These are array capacities, excluding metadata and stack temporaries.
 The synthesis law runs a two-frame stock packet with `bound bytes 0` and
 checks the mono downmix and stereo output against Xiph 1.5.2 after reset.
 

@@ -639,7 +639,13 @@ fn law_corrupt_corpus() {
                 assert(float.eq(pcm[0], 0.875))
                 0u64
             },
-            _ => fail("unexpected result on corrupt corpus"),
+            Error(
+                opus.BadDuration
+                    | opus.BadChannels
+                    | opus.BufferTooSmall
+                    | opus.Unsupported(..)
+                    | opus.NoHistory,
+            ) => fail("unexpected result on corrupt corpus"),
         }
         assert(float.eq(pcm[11520], 0.875))
         checksum = (checksum * 65599 + frames) & 4294967295

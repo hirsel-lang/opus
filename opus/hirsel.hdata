@@ -24,6 +24,7 @@ pkg_v1.Workspace(
             ("allocation.hirsel", "opus"),
             ("pulses.hirsel", "opus"),
             ("bands.hirsel", "opus"),
+            ("transform.hirsel", "opus"),
             ("synthesis.hirsel", "opus"),
             ("celt.hirsel", "opus"),
             ("encoder.hirsel", "opus"),
