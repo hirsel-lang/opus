@@ -176,9 +176,10 @@ fn partition(
     gain: f32,
     fill: u64,
 ) -> u64 noalloc {
-    let base = index(CACHE[index(lm + 1) * 21 + s.band])
+    let book = BOOK[index(lm + 1) * 21 + s.band]
+    let base = PRICES[book]
     if lm < 0 || n <= 2 || bits <= top_price(base) + 12 {
-        let q = pulse_index(base, bits, s.left)
+        let q = pulse_index(book, bits, s.left)
         s.left -= cost(base, q)
         if q == 0 {
             return fill_band(mut s, at, n, low, blocks, fill, gain)
@@ -490,8 +491,7 @@ fn band(
         haar(mut s.x, at, n, 1u64 << k)
     }
     if dest < NONE {
-        duplicate(mut s.x, at, dest, n)
-        scale(mut s.x, dest, dest + n, float.sqrt(real(n)))
+        scale(mut s.x, at, dest, n, float.sqrt(real(n)))
     }
     cm & ((1u64 << blocks) - 1)
 }
@@ -743,6 +743,10 @@ fn anti_collapse(mut s: Spectrum, st: CeltState, f: Frame) noalloc {
     let mut seed = s.seed
     for i in f.start .. f.end {
         let n = width(i) * f.m
+        let all = (1u64 << f.m) - 1
+        if s.masks[i] & s.masks[21 + i] & all == all {
+            continue
+        }
         let depth = index(int.widen(f.bits[i]) + 1) / n
         let threshold = 0.5f32 * std.float.exp2_f32(-0.125 * real(depth))
         for c in 0u64 .. f.channels {

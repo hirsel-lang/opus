@@ -74,18 +74,42 @@ fn normalize(mut s: Spectrum, at: u64, n: u64, gain: f32) noalloc {
     for j in at .. at + n {
         sum += s.x[j] * s.x[j]
     }
-    scale(mut s.x, at, at + n, gain / float.sqrt(sum))
+    scale(mut s.x, at, at, n, gain / float.sqrt(sum))
 }
 
-// Turn each value with the one `step` later, first upwards and then back down.
+// Turn each value with the one `step` later, first upwards and then back down. From a step of
+// four on, four neighbours never meet.
 fn rotation(mut x: Inline[f32, 4368], at: u64, n: u64, step: u64, c: f32, s: f32) noalloc {
-    for i in at .. at + n - step {
+    let cs: Four = simd.splat(c)
+    let ss: Four = simd.splat(s)
+    let end = at + n - step
+    let mut i = at
+    if step >= 4 {
+        while i + 4 <= end {
+            let a: Four = inline.lanes(x, i)
+            let b: Four = inline.lanes(x, i + step)
+            inline.set_lanes(mut x, i, simd.sub(simd.mul(cs, a), simd.mul(ss, b)))
+            inline.set_lanes(mut x, i + step, simd.add(simd.mul(cs, b), simd.mul(ss, a)))
+            i += 4
+        }
+    }
+    while i < end {
         let a = x[i]
         let b = x[i + step]
         x[i] = c * a - s * b
         x[i + step] = c * b + s * a
+        i += 1
     }
-    let mut i = at + int.saturating_sub(n, 2 * step)
+    i = at + int.saturating_sub(n, 2 * step)
+    if step >= 4 {
+        while i >= at + 4 {
+            i -= 4
+            let a: Four = inline.lanes(x, i)
+            let b: Four = inline.lanes(x, i + step)
+            inline.set_lanes(mut x, i, simd.sub(simd.mul(cs, a), simd.mul(ss, b)))
+            inline.set_lanes(mut x, i + step, simd.add(simd.mul(cs, b), simd.mul(ss, a)))
+        }
+    }
     while i > at {
         i -= 1
         let a = x[i]
@@ -142,12 +166,10 @@ fn spread_pulses(mut s: Spectrum, at: u64, n: u64, k: u64, blocks: u64) noalloc 
     }
 }
 
-fn signed_pulses(amp: u64, negative: bool) -> f32 noalloc {
-    if negative && amp != 0 {
-        -real(amp)
-    } else {
-        real(amp)
-    }
+// `amp` with the sign of -1 where `minus` is all ones.
+fn signed_pulses(amp: u32, minus: u32) -> f32 noalloc {
+    let v: i32 = int.truncate(int.wrapping_sub(amp ^ minus, minus))
+    float.from_int(v)
 }
 
 // Place the pulses of one codeword and return the blocks that have any.
@@ -161,72 +183,127 @@ fn pulses(
     gain: f32,
 ) -> u64 noalloc {
     clear(mut s.x, at, at + n)
-    let size = n / blocks
-    let mut row = row_at(n)
-    let mut k = count
-    let first: u64 = int.widen(PLACES[row + k])
-    let more: u64 = int.widen(PLACES[row + k + 1])
+    let mut row = row_at(n) + count
+    let first: u64 = int.widen(PLACES[row])
+    let more: u64 = int.widen(PLACES[row + 1])
     let mut code: u32 = int.narrow(entropy.uniform(mut e, first + more))
-    let mut energy = 0u64
-    let mut mask = 0u64
-    let mut block = 1u64
-    let mut edge = size
-    let mut j = 0u64
-    while k > 0 && j + 2 < n {
-        let least = PLACES[row + k]
-        let above = PLACES[row + k + 1]
-        if j == edge {
-            block <<= 1
-            edge += size
-        }
+    let mut k: u32 = int.narrow(count)
+    let mut energy = 0u32
+    let mut left = n
+    while k > 0 && left > 2 {
+        let least = PLACES[row]
+        let above = PLACES[row + 1]
         if code >= least && code < above {
             code -= least
         } else {
-            let negative = code >= above
-            if negative {
-                code -= above
+            let minus = if code >= above {
+                4294967295u32
+            } else {
+                0
             }
+            code -= above & minus
             let start = k
+            row -= 1
             k -= 1
-            while PLACES[row + k] > code {
+            let mut below = PLACES[row]
+            while below > code {
+                row -= 1
                 k -= 1
+                below = PLACES[row]
             }
-            code -= PLACES[row + k]
-            energy += (start - k) * (start - k)
-            s.x[at + j] = signed_pulses(start - k, negative)
-            mask |= block
+            code -= below
+            let amp = start - k
+            energy += amp * amp
+            s.x[at + n - left] = signed_pulses(amp, minus)
         }
-        j += 1
-        row -= if n - j < 15 {
+        row -= if left <= 15 {
             ROW
         } else {
             NARROW
         }
+        left -= 1
     }
     if k > 0 {
-        let above: u32 = int.narrow(2 * k + 1)
-        let negative = code >= above
-        if negative {
+        let above = 2 * k + 1
+        let mut minus = 0u32
+        if code >= above {
             code -= above
+            minus = 4294967295
         }
-        let last: u64 = int.widen((code + 1) >> 1)
+        let last = (code + 1) >> 1
         energy += (k - last) * (k - last) + last * last
-        s.x[at + n - 2] = signed_pulses(k - last, negative)
-        s.x[at + n - 1] = signed_pulses(last, code & 1 == 0)
-        if k != last {
-            mask |= 1u64 << (blocks - 1 - 1 / size)
+        s.x[at + n - 2] = signed_pulses(k - last, minus)
+        s.x[at + n - 1] = signed_pulses(last, int.wrapping_sub(code & 1, 1))
+    }
+    let mask = if blocks == 1 {
+        1
+    } else {
+        touched(s, at, n / blocks, blocks)
+    }
+    let total: i32 = int.narrow(energy)
+    scale(mut s.x, at, at, n, gain / float.sqrt(float.from_int(total)))
+    spread_pulses(mut s, at, n, count, blocks)
+    mask
+}
+
+fn touched(s: Spectrum, at: u64, size: u64, blocks: u64) -> u64 noalloc {
+    let mut mask = 0u64
+    for b in 0u64 .. blocks {
+        let mut some = 0u32
+        for j in at + size * b .. at + size * (b + 1) {
+            some |= float.to_bits32(s.x[j])
         }
-        if last != 0 {
-            mask |= 1u64 << (blocks - 1)
+        if some != 0 {
+            mask |= 1u64 << b
         }
     }
-    scale(mut s.x, at, at + n, gain / float.sqrt(real(energy)))
-    spread_pulses(mut s, at, n, count, blocks)
     mask
 }
 
 fn random(seed: u32) -> u32 noalloc {
     int.wrapping_add(int.wrapping_mul(1664525, seed), 1013904223)
+}
+
+// A sixteen-bit lane is enough to follow the generator's bit 15, which is clear for a minus sign.
+type Seeds = Simd[i16, 8]
+
+const NEXT: Inline[i16, 8] = [26125, 23721, 2709, -6255, -30627, -1351, 29029, 33]
+
+const MORE: Inline[i16, 8] = [-3233, 10546, -2327, 21300, -6909, -14714, 27693, 24488]
+
+fn small_noise(minus: Simd[i32, 4]) -> Four noalloc {
+    let bits: Simd[u32, 4] = simd.cast(minus)
+    simd.from_bits((bits & simd.splat(2147483648)) ^ simd.splat(3145728000))
+}
+
+// Copy a folding source with a small value of random sign added to each place.
+fn blur(mut x: Inline[f32, 4368], at: u64, low: u64, n: u64, start: u32) -> u32 noalloc {
+    let eight = n / 8
+    let mut seed = start
+    let none: Seeds = simd.splat(0)
+    let jump: Seeds = simd.splat(33)
+    let step: Seeds = simd.splat(24488)
+    let first: Seeds = simd.splat(int.truncate(seed))
+    let mut v: Seeds = simd.wrapping_add(
+        simd.wrapping_mul(first, inline.lanes(NEXT, 0)),
+        inline.lanes(MORE, 0),
+    )
+    for k in 0u64 .. eight {
+        let l: Seeds = simd.shuffle(none, v, [0, 8, 1, 9, 2, 10, 3, 11])
+        let h: Seeds = simd.shuffle(none, v, [4, 12, 5, 13, 6, 14, 7, 15])
+        let a: Four = inline.lanes(x, low + 8 * k)
+        let b: Four = inline.lanes(x, low + 8 * k + 4)
+        inline.set_lanes(mut x, at + 8 * k, simd.add(a, small_noise(simd.cast(l))))
+        inline.set_lanes(mut x, at + 8 * k + 4, simd.add(b, small_noise(simd.cast(h))))
+        v = simd.wrapping_add(simd.wrapping_mul(v, jump), step)
+        seed = int.wrapping_add(int.wrapping_mul(3934847009, seed), 2748932008)
+    }
+    for j in 8 * eight .. n {
+        seed = random(seed)
+        let noise = float.from_bits32(0x3b800000 | ((~seed & 32768) << 16))
+        x[at + j] = x[low + j] + noise
+    }
+    seed
 }
 
 fn fill_band(
@@ -252,12 +329,7 @@ fn fill_band(
             s.x[j] = float.from_int(v >> 20)
         }
     } else {
-        for j in 0u64 .. n {
-            seed = random(seed)
-            // Bit 15 clear gives the sign.
-            let noise = float.from_bits32(0x3b800000 | ((~seed & 32768) << 16))
-            s.x[at + j] = s.x[low + j] + noise
-        }
+        seed = blur(mut s.x, at, low, n, seed)
     }
     s.seed = seed
     normalize(mut s, at, n, gain)
@@ -281,22 +353,33 @@ fn price(base: u64, q: u64) -> i64 noalloc {
     v + 1
 }
 
-fn pulse_index(base: u64, bits: i64, left: i64) -> u64 noalloc {
-    let mut lo = 0u64
-    let mut hi: u64 = int.widen(COST[base])
-    while lo + 1 < hi {
-        let mid = (lo + hi + 1) / 2
-        if price(base, mid) >= bits {
-            hi = mid
-        } else {
-            lo = mid
+// The step of each codebook whose price is nearest to a count of bits. No price is above 256.
+const NEAREST: Inline[u8, 5934] = nearest_steps()
+
+const BITS: u64 = 258
+
+fn nearest_steps() -> Inline[u8, 5934] noalloc {
+    let mut t: Inline[u8, 5934] = [0; 5934]
+    for book in 0u64 .. 23 {
+        let base = PRICES[book]
+        let last: u64 = int.widen(COST[base])
+        let mut q = 1u64
+        for i in 0u64 .. BITS {
+            let bits = signed(i)
+            while q < last && price(base, q) < bits {
+                q += 1
+            }
+            let below = bits - cost(base, q - 1) <= price(base, q) - bits
+            t[BITS * book + i] = int.narrow(q - flag(below))
         }
     }
-    let mut q = if bits - cost(base, lo) <= price(base, hi) - bits {
-        lo
-    } else {
-        hi
-    }
+    t
+}
+
+fn pulse_index(book: u64, bits: i64, left: i64) -> u64 noalloc {
+    let base = PRICES[book]
+    let known = index(order.max(0i64, order.min(bits, 257i64)))
+    let mut q: u64 = int.widen(NEAREST[BITS * book + known])
     while q > 0 && price(base, q) > left {
         q -= 1
     }

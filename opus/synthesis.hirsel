@@ -147,14 +147,15 @@ fn emphasis(
     st.memory[channels - 1] = simd.extract(mem, 1)
 }
 
-fn scale(mut x: Inline[f32, 4368], from: u64, to: u64, gain: f32) noalloc {
-    let four = (to - from) / 4
+// Write n values times a gain to another place or back to their own.
+fn scale(mut x: Inline[f32, 4368], from: u64, to: u64, n: u64, gain: f32) noalloc {
+    let four = n / 4
     let wide: Four = simd.splat(gain)
     for k in 0u64 .. four {
-        inline.set_lanes(mut x, from + 4 * k, simd.mul(wide, inline.lanes(x, from + 4 * k)))
+        inline.set_lanes(mut x, to + 4 * k, simd.mul(wide, inline.lanes(x, from + 4 * k)))
     }
-    for j in from + 4 * four .. to {
-        x[j] *= gain
+    for j in 4 * four .. n {
+        x[to + j] = x[from + j] * gain
     }
 }
 
@@ -215,7 +216,8 @@ fn synthesis(
             } else {
                 std.float.exp2_f32(lg)
             }
-            scale(mut s.x, c * 960 + f.m * EDGE[i], c * 960 + f.m * EDGE[i + 1], gain)
+            let at = c * 960 + f.m * EDGE[i]
+            scale(mut s.x, at, at, f.m * width(i), gain)
         }
         clear(mut s.x, c * 960 + last, c * 960 + n)
     }
