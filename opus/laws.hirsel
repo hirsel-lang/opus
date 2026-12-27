@@ -904,22 +904,23 @@ fn stereo_playout() {
     let _ = result.unwrap(measured)
 }
 
-// Full PCM from the scalar CELT decoder at 937307fe, including the
-// late packet after each gap and the return from DTX.
+// Full PCM from the scalar CELT decoder at 937307fe, given these packets,
+// including the late packet after each gap and the return from DTX. The packets
+// come from this encoder: when it changes, run that decoder on the new ones.
 @test
 fn voice_loss_playout() {
     let expected: Inline[
         u64,
         8,
     ] = [
-        2140069650,
-        2960686929,
-        314518938,
-        870155871,
-        2840902713,
-        1564023642,
-        3460724471,
-        2656721565,
+        717218719,
+        711429164,
+        4112564157,
+        2950558522,
+        2939580509,
+        3343575093,
+        174303139,
+        3799877496,
     ]
     for gap in 1u64 .. 9 {
         assert(playout_digest(gap) == expected[gap - 1])
