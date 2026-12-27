@@ -27,33 +27,95 @@
 // NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+const ROW: u64 = 131
+
+const NARROW: u64 = 16
+
+// U(n,k) counts the codewords for n places and k pulses whose first place is positive, and
+// U(n,k) = U(n-1,k) + U(n,k-1) + U(n-1,k-1). Up to 14 places take any count of pulses. More places
+// take at most 14, so their rows are short. Codebooks above 32 bits are never selected.
+const PLACES: Inline[u32, 4557] = places()
+
+fn row_at(n: u64) -> u64 noalloc {
+    if n < 15 {
+        n * ROW
+    } else {
+        15 * ROW + (n - 15) * NARROW
+    }
+}
+
+fn places() -> Inline[u32, 4557] noalloc {
+    let mut t: Inline[u32, 4557] = [0; 4557]
+    let mut row: Inline[u32, 131] = [0; 131]
+    row[0] = 1
+    for n in 0u64 .. 177 {
+        let size = if n < 15 {
+            ROW
+        } else {
+            NARROW
+        }
+        for k in 0u64 .. size {
+            t[row_at(n) + k] = row[k]
+        }
+        let mut corner = row[0]
+        row[0] = 0
+        for k in 1u64 .. ROW {
+            let above = row[k]
+            row[k] = int.wrapping_add(above, int.wrapping_add(row[k - 1], corner))
+            corner = above
+        }
+    }
+    t
+}
+
 fn normalize(mut s: Spectrum, at: u64, n: u64, gain: f32) noalloc {
+    // Xiph seeds the energy so an empty band never divides by zero.
     let mut sum = 0.000000000000000000000000000001f32
     for j in at .. at + n {
         sum += s.x[j] * s.x[j]
     }
-    let scale = gain / float.sqrt(sum)
-    for j in at .. at + n {
-        s.x[j] *= scale
+    scale(mut s.x, at, at + n, gain / float.sqrt(sum))
+}
+
+// Turn each value with the one `step` later, first upwards and then back down.
+fn rotation(mut x: Inline[f32, 1920], at: u64, n: u64, step: u64, c: f32, s: f32) noalloc {
+    for i in at .. at + n - step {
+        let a = x[i]
+        let b = x[i + step]
+        x[i] = c * a - s * b
+        x[i + step] = c * b + s * a
+    }
+    let mut i = at + int.saturating_sub(n, 2 * step)
+    while i > at {
+        i -= 1
+        let a = x[i]
+        let b = x[i + step]
+        x[i] = c * a - s * b
+        x[i + step] = c * b + s * a
     }
 }
 
-fn rotate_pair(mut s: Spectrum, i: u64, step: u64, c: f32, sn: f32) noalloc {
-    let x = s.x[i]
-    let y = s.x[i + step]
-    s.x[i] = c * x - sn * y
-    s.x[i + step] = c * y + sn * x
-}
-
-fn rotation(mut s: Spectrum, at: u64, n: u64, step: u64, c: f32, sn: f32) noalloc {
-    for j in 0u64 .. n - step {
-        rotate_pair(mut s, at + j, step, c, sn)
+// The same with a step of one, where one value of each pair stays at hand.
+fn rotation1(mut x: Inline[f32, 1920], at: u64, n: u64, c: f32, s: f32) noalloc {
+    let mut a = x[at]
+    for i in at .. at + n - 1 {
+        let b = x[i + 1]
+        x[i] = c * a - s * b
+        a = c * b + s * a
     }
-    let mut j = int.saturating_sub(n, 2 * step)
-    while j > 0 {
-        j -= 1
-        rotate_pair(mut s, at + j, step, c, sn)
+    x[at + n - 1] = a
+    if n < 3 {
+        return
     }
+    let mut i = at + n - 2
+    let mut b = x[i]
+    while i > at {
+        i -= 1
+        let a = x[i]
+        x[i + 1] = c * b + s * a
+        b = c * a - s * b
+    }
+    x[at] = b
 }
 
 fn spread_pulses(mut s: Spectrum, at: u64, n: u64, k: u64, blocks: u64) noalloc {
@@ -74,14 +136,21 @@ fn spread_pulses(mut s: Spectrum, at: u64, n: u64, k: u64, blocks: u64) noalloc 
     }
     for i in 0u64 .. blocks {
         if stride > 0 {
-            rotation(mut s, at + size * i, size, stride, sn, c)
+            rotation(mut s.x, at + size * i, size, stride, sn, c)
         }
-        rotation(mut s, at + size * i, size, 1, c, sn)
+        rotation1(mut s.x, at + size * i, size, c, sn)
     }
 }
 
-// One row of the signed pulse count recurrence U. Each decoded component
-// removes one dimension, so previous rows can be reconstructed in place.
+fn signed_pulses(amp: u64, negative: bool) -> f32 noalloc {
+    if negative && amp != 0 {
+        -real(amp)
+    } else {
+        real(amp)
+    }
+}
+
+// Place the pulses of one codeword and return the blocks that have any.
 fn pulses(
     mut e: entropy.Decoder,
     mut s: Spectrum,
@@ -91,50 +160,67 @@ fn pulses(
     blocks: u64,
     gain: f32,
 ) -> u64 noalloc {
-    let mut row: Inline[u64, 130] = [0; 130]
-    for j in 1u64 .. count + 2 {
-        row[j] = 2 * j - 1
-    }
-    for dim in 2u64 .. n {
-        let mut previous = 1u64
-        for j in 2u64 .. count + 2 {
-            let old = row[j]
-            row[j] += previous + row[j - 1]
-            previous = old
-        }
-    }
+    clear(mut s.x, at, at + n)
+    let size = n / blocks
+    let mut row = row_at(n)
     let mut k = count
-    let mut code = entropy.uniform(mut e, row[k] + row[k + 1])
+    let first: u64 = int.widen(PLACES[row + k])
+    let more: u64 = int.widen(PLACES[row + k + 1])
+    let mut code: u32 = int.narrow(entropy.uniform(mut e, first + more))
+    let mut energy = 0u64
     let mut mask = 0u64
-    for j in 0u64 .. n {
-        let negative = code >= row[k + 1]
-        if negative {
-            code -= row[k + 1]
+    let mut block = 1u64
+    let mut edge = size
+    let mut j = 0u64
+    while k > 0 && j + 2 < n {
+        let least = PLACES[row + k]
+        let above = PLACES[row + k + 1]
+        if j == edge {
+            block <<= 1
+            edge += size
         }
-        let start = k
-        while k > 0 && row[k] > code {
-            k -= 1
-        }
-        code -= row[k]
-        let amp = real(start - k)
-        s.x[at + j] = if negative {
-            -amp
+        if code >= least && code < above {
+            code -= least
         } else {
-            amp
-        }
-        if k != start {
-            mask |= 1u64 << (j * blocks / n)
-        }
-        if j + 1 < n {
-            let mut previous = 0u64
-            for i in 1u64 .. k + 2 {
-                let old = row[i]
-                row[i] -= previous + row[i - 1]
-                previous = old
+            let negative = code >= above
+            if negative {
+                code -= above
             }
+            let start = k
+            k -= 1
+            while PLACES[row + k] > code {
+                k -= 1
+            }
+            code -= PLACES[row + k]
+            energy += (start - k) * (start - k)
+            s.x[at + j] = signed_pulses(start - k, negative)
+            mask |= block
+        }
+        j += 1
+        row -= if n - j < 15 {
+            ROW
+        } else {
+            NARROW
         }
     }
-    normalize(mut s, at, n, gain)
+    if k > 0 {
+        let above: u32 = int.narrow(2 * k + 1)
+        let negative = code >= above
+        if negative {
+            code -= above
+        }
+        let last: u64 = int.widen((code + 1) >> 1)
+        energy += (k - last) * (k - last) + last * last
+        s.x[at + n - 2] = signed_pulses(k - last, negative)
+        s.x[at + n - 1] = signed_pulses(last, code & 1 == 0)
+        if k != last {
+            mask |= 1u64 << (blocks - 1 - 1 / size)
+        }
+        if last != 0 {
+            mask |= 1u64 << (blocks - 1)
+        }
+    }
+    scale(mut s.x, at, at + n, gain / float.sqrt(real(energy)))
     spread_pulses(mut s, at, n, count, blocks)
     mask
 }
@@ -155,9 +241,7 @@ fn fill_band(
     let all = (1u64 << blocks) - 1
     let mask = all & fill
     if mask == 0 {
-        for j in at .. at + n {
-            s.x[j] = 0.0
-        }
+        clear(mut s.x, at, at + n)
         return 0
     }
     for j in 0u64 .. n {

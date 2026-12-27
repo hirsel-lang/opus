@@ -135,6 +135,17 @@ fn scale(mut x: Inline[f32, 1920], from: u64, to: u64, gain: f32) noalloc {
     }
 }
 
+fn clear(mut x: Inline[f32, 1920], from: u64, to: u64) noalloc {
+    let eight = (to - from) / 8
+    let zero: Eight = simd.splat(0.0)
+    for k in 0u64 .. eight {
+        inline.set_lanes(mut x, from + 8 * k, zero)
+    }
+    for j in from + 8 * eight .. to {
+        x[j] = 0.0
+    }
+}
+
 fn synthesis(
     mut st: CeltState,
     mut s: Spectrum,
@@ -148,9 +159,7 @@ fn synthesis(
     let first = f.m * EDGE[f.start]
     let last = f.m * EDGE[f.end]
     for c in 0u64 .. f.channels {
-        for j in 0u64 .. first {
-            s.x[c * 960 + j] = 0.0
-        }
+        clear(mut s.x, c * 960, c * 960 + first)
         for i in f.start .. f.end {
             let lg = std.float.min_f32(32.0, st.energy[21 * c + i] + MEAN[i])
             let gain = if f.silence {
@@ -160,9 +169,7 @@ fn synthesis(
             }
             scale(mut s.x, c * 960 + f.m * EDGE[i], c * 960 + f.m * EDGE[i + 1], gain)
         }
-        for j in last .. n {
-            s.x[c * 960 + j] = 0.0
-        }
+        clear(mut s.x, c * 960 + last, c * 960 + n)
     }
     for c in 0u64 .. channels {
         let from = 960 * (c % f.channels)

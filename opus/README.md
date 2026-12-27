@@ -231,7 +231,7 @@ The decoder uses integer range arithmetic and eighth-bit allocation, then
 floating-point spectral reconstruction and an inverse MDCT. Each frame has
 at most 21 bands per channel and 960 samples per channel. A band has at most
 176 coefficients. Recursive splits halve the dimension at most four times.
-The pulse decoder stores one row of at most 130 counts. The FFT uses at most
+The pulse decoder reads a constant table of 4,557 counts. The FFT uses at most
 480 complex values. Short transforms share the same storage.
 
 Per stream, the main storage is two lines of 2,168 samples, 48 predictor
