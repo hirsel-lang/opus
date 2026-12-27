@@ -424,58 +424,90 @@ const EXPAND: Inline[
     16,
 ] = [0, 3, 12, 15, 48, 51, 60, 63, 192, 195, 204, 207, 240, 243, 252, 255]
 
-// Source is where to fold from and dest where to keep the band for later folding, or NONE.
+// Copy the bands decoded below `to` for folding, with unit power per place.
+fn keep(mut s: Spectrum, to: u64) noalloc {
+    while s.kept < s.band && s.m * EDGE[s.kept] < to {
+        let at = s.m * EDGE[s.kept]
+        let n = s.m * width(s.kept)
+        let gain = float.sqrt(real(n))
+        scale(mut s.x, at, FOLD + at, n, gain)
+        if s.dual {
+            scale(mut s.x, at + 960, FOLD + at + 960, n, gain)
+        }
+        s.kept += 1
+    }
+}
+
+// Arrange the folding source like the band that reads it. Few bands do, so this waits for the
+// first one without pulses.
+fn gather(mut s: Spectrum) noalloc {
+    s.gathered = true
+    let n = s.m * width(s.band)
+    keep(mut s, (s.source - FOLD) % 960 + n)
+    let mut low = s.source
+    if s.tf != 0 {
+        duplicate(mut s.x, low, LOW, n)
+        low = LOW
+    }
+    let recombine = index(order.max(0i64, s.tf))
+    for k in 0u64 .. recombine {
+        haar(mut s.x, LOW, n, 1u64 << k)
+    }
+    let mut b = s.blocks >> recombine
+    let mut divide = 0u64
+    while (n / b) % 2 == 0 && signed(divide) < -s.tf {
+        haar(mut s.x, LOW, n, b)
+        b *= 2
+        divide += 1
+    }
+    if b > 1 {
+        sort_blocks(mut s.x, low, SORTED, n, b << recombine, s.blocks == 1)
+    }
+}
+
+// Source is where to fold from, or NONE.
 fn band(
     mut e: entropy.Decoder,
     mut s: Spectrum,
     at: u64,
     n: u64,
     bits: i64,
-    blocks: u64,
     lm: i64,
     source: u64,
-    dest: u64,
     gain: f32,
     fill: u64,
 ) -> u64 noalloc {
     if n == 1 {
         single(mut e, mut s, at)
-        if dest < NONE {
-            s.x[dest] = s.x[at]
-        }
         return 1
     }
-    let mut low = source
-    let folds = source < NONE
-    if folds && s.tf != 0 {
-        duplicate(mut s.x, source, LOW, n)
-        low = LOW
-    }
+    let blocks = s.blocks
+    s.source = source
+    s.gathered = false
     let recombine = index(order.max(0i64, s.tf))
     let mut mask = fill
     for k in 0u64 .. recombine {
-        if folds {
-            haar(mut s.x, LOW, n, 1u64 << k)
-        }
         mask = JOIN[mask & 15] | (JOIN[(mask >> 4) & 15] << 2)
     }
     let mut b = blocks >> recombine
     let mut divide = 0u64
     while (n / b) % 2 == 0 && signed(divide) < -s.tf {
-        if folds {
-            haar(mut s.x, LOW, n, b)
-        }
         mask |= mask << b
         b *= 2
         divide += 1
     }
+    let low = if source >= NONE {
+        NONE
+    } else if b > 1 {
+        SORTED
+    } else if s.tf != 0 {
+        LOW
+    } else {
+        source
+    }
     let mut cm = 0u64
     if b > 1 {
         let stride = b << recombine
-        if folds {
-            sort_blocks(mut s.x, low, SORTED, n, stride, blocks == 1)
-            low = SORTED
-        }
         cm = partition(mut e, mut s, MIXED, n, bits, b, lm, low, gain, mask)
         mix_blocks(mut s.x, MIXED, at, n, stride, blocks == 1)
     } else {
@@ -490,13 +522,16 @@ fn band(
         cm = EXPAND[cm & 15]
         haar(mut s.x, at, n, 1u64 << k)
     }
-    if dest < NONE {
-        scale(mut s.x, at, dest, n, float.sqrt(real(n)))
-    }
     cm & ((1u64 << blocks) - 1)
 }
 
-fn merge(mut x: Inline[f32, 4368], at: u64, n: u64, mid: f32) noalloc {
+// Turn mid and side into left and right.
+fn merge(mut x: Inline[f32, 4368], at: u64, n: u64, mid: f32, inverted: bool) noalloc {
+    let turn = if inverted {
+        -1.0f32
+    } else {
+        1.0
+    }
     let mut cross = 0.0f32
     let mut power = 0.0f32
     for j in at .. at + n {
@@ -507,11 +542,11 @@ fn merge(mut x: Inline[f32, 4368], at: u64, n: u64, mid: f32) noalloc {
     let l = mid * mid + power - 2.0 * mid * cross
     let r = mid * mid + power + 2.0 * mid * cross
     if float.lt(l, 0.0006) || float.lt(r, 0.0006) {
-        duplicate(mut x, at, at + 960, n)
+        scale(mut x, at, at + 960, n, turn)
         return
     }
     let lg = 1.0f32 / float.sqrt(l)
-    let rg = 1.0f32 / float.sqrt(r)
+    let rg = turn / float.sqrt(r)
     let four = n / 4
     let m: Four = simd.splat(mid)
     let wl: Four = simd.splat(lg)
@@ -537,7 +572,6 @@ fn stereo_band(
     at: u64,
     n: u64,
     bits: i64,
-    blocks: u64,
     lm: i64,
     source: u64,
     fill: u64,
@@ -545,9 +579,9 @@ fn stereo_band(
     if n == 1 {
         single(mut e, mut s, at)
         single(mut e, mut s, at + 960)
-        s.x[FOLD + at] = s.x[at]
         return 1
     }
+    let blocks = s.blocks
     let t = split(mut e, mut s, n, bits, blocks, lm, true, false, fill)
     let mut cm = 0u64
     if n == 2 {
@@ -568,19 +602,11 @@ fn stereo_band(
         } else {
             at + 960
         }
-        cm = band(
-            mut e,
-            mut s,
-            x,
-            2,
-            t.bits - 8 * signed(flag(cost_sign)),
-            blocks,
-            lm,
-            source,
-            FOLD + at,
-            1.0,
-            fill,
-        )
+        cm = band(mut e, mut s, x, 2, t.bits - 8 * signed(flag(cost_sign)), lm, source, 1.0, fill)
+        // The turn below overwrites what later bands fold from.
+        keep(mut s, at)
+        scale(mut s.x, x, FOLD + at, 2, float.sqrt(2.0))
+        s.kept = s.band + 1
         s.x[y] = -sign * s.x[x + 1]
         s.x[y + 1] = sign * s.x[x]
         for j in at .. at + 2 {
@@ -594,47 +620,26 @@ fn stereo_band(
         let mut side = t.bits - mid
         let left = s.left
         if mid >= side {
-            cm = band(mut e, mut s, at, n, mid, blocks, lm, source, FOLD + at, 1.0, t.fill)
+            cm = band(mut e, mut s, at, n, mid, lm, source, 1.0, t.fill)
             if t.angle != 0 {
                 side += order.max(0i64, mid - (left - s.left) - 24)
             }
-            cm |= band(
-                mut e,
-                mut s,
-                at + 960,
-                n,
-                side,
-                blocks,
-                lm,
-                NONE,
-                NONE,
-                t.side,
-                t.fill >> blocks,
-            )
+            cm |= band(mut e, mut s, at + 960, n, side, lm, NONE, t.side, t.fill >> blocks)
         } else {
-            cm = band(
-                mut e,
-                mut s,
-                at + 960,
-                n,
-                side,
-                blocks,
-                lm,
-                NONE,
-                NONE,
-                t.side,
-                t.fill >> blocks,
-            )
+            cm = band(mut e, mut s, at + 960, n, side, lm, NONE, t.side, t.fill >> blocks)
             if t.angle != 16384 {
                 mid += order.max(0i64, side - (left - s.left) - 24)
             }
-            cm |= band(mut e, mut s, at, n, mid, blocks, lm, source, FOLD + at, 1.0, t.fill)
+            cm |= band(mut e, mut s, at, n, mid, lm, source, 1.0, t.fill)
         }
-        merge(mut s.x, at, n, t.mid)
+        // Later bands may fold from the mid channel, so shapes() merges at the end.
+        s.mids[s.band] = t.mid
+        s.inverted[s.band] = t.invert
+        return cm
     }
     if t.invert {
-        for j in at .. at + n {
-            s.x[960 + j] = -s.x[960 + j]
+        for j in at + 960 .. at + 962 {
+            s.x[j] = -s.x[j]
         }
     }
     cm
@@ -648,12 +653,20 @@ fn shapes(mut e: entropy.Decoder, mut s: Spectrum, f: Frame) noalloc {
     }
     let lm = signed(f.lm)
     let mut balance = f.balance
-    let mut dual = f.dual
+    let mut joint = if f.dual {
+        f.end
+    } else {
+        f.start
+    }
     let origin = f.m * EDGE[f.start]
     let mut anchor = 0u64
     let mut update = true
     s.intensity = f.intensity
     s.spread = f.spread
+    s.blocks = blocks
+    s.m = f.m
+    s.dual = f.dual
+    s.kept = f.start
     for i in f.start .. f.end {
         let n = f.m * width(i)
         let at = f.m * EDGE[i]
@@ -677,7 +690,8 @@ fn shapes(mut e: entropy.Decoder, mut s: Spectrum, f: Frame) noalloc {
         }
         // In hybrid mode the second band is wider than its sole folding source.
         if f.start != 0 && i == f.start + 1 {
-            for c in 0u64 .. 1 + flag(dual) {
+            keep(mut s, at)
+            for c in 0u64 .. 1 + flag(s.dual) {
                 let to = FOLD + c * 960 + at
                 duplicate(mut s.x, to - 4 * f.m, to, 4 * f.m)
             }
@@ -701,34 +715,34 @@ fn shapes(mut e: entropy.Decoder, mut s: Spectrum, f: Frame) noalloc {
                 j += 1
             }
         }
-        if dual && i == f.intensity {
-            dual = false
+        if s.dual && i == f.intensity {
+            joint = i
+            keep(mut s, at)
+            s.dual = false
             average(mut s.x, FOLD + origin, FOLD + at)
         }
-        if dual {
-            x = band(mut e, mut s, at, n, bits / 2, blocks, lm, source, FOLD + at, 1.0, x)
+        if s.dual {
+            x = band(mut e, mut s, at, n, bits / 2, lm, source, 1.0, x)
             y = band(
                 mut e,
                 mut s,
                 at + 960,
                 n,
                 bits / 2,
-                blocks,
                 lm,
                 if source < NONE {
                     source + 960
                 } else {
                     NONE
                 },
-                FOLD + at + 960,
                 1.0,
                 y,
             )
         } else {
             if f.channels == 2 {
-                x = stereo_band(mut e, mut s, at, n, bits, blocks, lm, source, x | y)
+                x = stereo_band(mut e, mut s, at, n, bits, lm, source, x | y)
             } else {
-                x = band(mut e, mut s, at, n, bits, blocks, lm, source, FOLD + at, 1.0, x)
+                x = band(mut e, mut s, at, n, bits, lm, source, 1.0, x)
             }
             y = x
         }
@@ -736,6 +750,13 @@ fn shapes(mut e: entropy.Decoder, mut s: Spectrum, f: Frame) noalloc {
         s.masks[21 + i] = y
         balance += int.widen(f.bits[i]) + tell
         update = bits > signed(n * 8)
+    }
+    if f.channels == 2 {
+        for i in joint .. f.end {
+            if f.m * width(i) > 2 {
+                merge(mut s.x, f.m * EDGE[i], f.m * width(i), s.mids[i], s.inverted[i])
+            }
+        }
     }
 }
 

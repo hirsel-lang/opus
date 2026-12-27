@@ -186,7 +186,17 @@ type Spectrum {
     spread: u64,
     tf: i64,
     intensity: u64,
-    mono: bool
+    mono: bool,
+    // Where the current band folds from, and whether that range is ready to read.
+    source: u64,
+    gathered: bool,
+    blocks: u64,
+    m: u64,
+    dual: bool,
+    // The first band not yet copied for folding.
+    kept: u64,
+    mids: Inline[f32, 21],
+    inverted: Inline[bool, 21]
 }
 
 fn spectrum() -> Spectrum noalloc {
@@ -200,6 +210,14 @@ fn spectrum() -> Spectrum noalloc {
         tf: 0,
         intensity: 0,
         mono: false,
+        source: NONE,
+        gathered: false,
+        blocks: 1,
+        m: 1,
+        dual: false,
+        kept: 0,
+        mids: [0.0; 21],
+        inverted: [false; 21],
     )
 }
 

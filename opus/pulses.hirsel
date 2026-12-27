@@ -329,6 +329,9 @@ fn fill_band(
             s.x[j] = float.from_int(v >> 20)
         }
     } else {
+        if !s.gathered {
+            gather(mut s)
+        }
         seed = blur(mut s.x, at, low, n, seed)
     }
     s.seed = seed
