@@ -34,6 +34,10 @@ fn index(x: i64) -> u64 noalloc {
     int.narrow(x)
 }
 
+fn small(x: u64) -> i32 noalloc {
+    int.narrow(x)
+}
+
 fn real(x: u64) -> f32 noalloc {
     float.from_int(x)
 }
@@ -116,11 +120,11 @@ type Frame {
     silence: bool,
     spread: u64,
     tf: Inline[i64, 21],
-    cap: Inline[i64, 21],
-    boost: Inline[i64, 21],
-    threshold: Inline[i64, 21],
-    trim: Inline[i64, 21],
-    bits: Inline[i64, 21],
+    cap: Inline[i32, 24],
+    boost: Inline[i32, 24],
+    threshold: Inline[i32, 24],
+    trim: Inline[i32, 24],
+    bits: Inline[i32, 24],
     fine: Inline[u64, 21],
     priority: Inline[bool, 21],
     coded: u64,
@@ -145,11 +149,11 @@ fn frame_info(lm: u64, start: u64, end: u64, channels: Channels, length: u64) ->
         silence: false,
         spread: 2,
         tf: [0; 21],
-        cap: [0; 21],
-        boost: [0; 21],
-        threshold: [0; 21],
-        trim: [0; 21],
-        bits: [0; 21],
+        cap: [0; 24],
+        boost: [0; 24],
+        threshold: [1 << 30; 24],
+        trim: [0; 24],
+        bits: [0; 24],
         fine: [0; 21],
         priority: [false; 21],
         coded: 0,

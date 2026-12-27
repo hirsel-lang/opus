@@ -550,7 +550,10 @@ fn shapes(mut e: entropy.Decoder, mut s: Spectrum, f: Frame) noalloc {
         let mut bits = 0i64
         if i < f.coded {
             let share = balance / signed(order.min(3u64, f.coded - i))
-            bits = order.max(0i64, order.min(16383i64, order.min(s.left + 1, f.bits[i] + share)))
+            bits = order.max(
+                0i64,
+                order.min(16383i64, order.min(s.left + 1, int.widen(f.bits[i]) + share)),
+            )
         }
         if (at >= origin + n || i == f.start + 1) && (update || anchor == 0) {
             anchor = i
@@ -608,7 +611,7 @@ fn shapes(mut e: entropy.Decoder, mut s: Spectrum, f: Frame) noalloc {
         }
         s.masks[i] = x
         s.masks[21 + i] = y
-        balance += f.bits[i] + tell
+        balance += int.widen(f.bits[i]) + tell
         update = bits > signed(n * 8)
     }
 }
@@ -617,7 +620,7 @@ fn anti_collapse(mut s: Spectrum, st: CeltState, f: Frame) noalloc {
     let mut seed = s.seed
     for i in f.start .. f.end {
         let n = width(i) * f.m
-        let depth = index(f.bits[i] + 1) / n
+        let depth = index(int.widen(f.bits[i]) + 1) / n
         let threshold = 0.5f32 * std.float.exp2_f32(-0.125 * real(depth))
         for c in 0u64 .. f.channels {
             let j = 21 * c + i

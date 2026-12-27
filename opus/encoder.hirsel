@@ -167,15 +167,23 @@ fn put_energy(mut w: entropy.Writer, value: i64, zero: u64, decay: u64) -> i64 n
     x
 }
 
+fn whole(x: i32) -> f32 noalloc {
+    float.from_int(x)
+}
+
 fn choose_boosts(mut writer: entropy.Writer, mut f: Frame, mut score: Inline[f32, 21]) noalloc {
+    let mut steps: Inline[i32, 21] = [0; 21]
+    for i in 0u64 .. 21 {
+        steps[i] = boost_step(f, i)
+    }
     for i in 0u64 .. 17 {
-        score[i] -= real(index(f.bits[i])) / real(64 * width(i) * f.channels)
+        score[i] -= whole(f.bits[i]) / real(64 * width(i) * f.channels)
     }
     for pass in 0u64 .. 20 * f.channels {
         let mut best = 17u64
         let mut level = -8.0f32
         for i in 0u64 .. 17 {
-            if f.bits[i] + f.boost[i] + boost_step(f, i) <= f.cap[i] && float.lt(level, score[i]) {
+            if f.bits[i] + f.boost[i] + steps[i] <= f.cap[i] && float.lt(level, score[i]) {
                 best = i
                 level = score[i]
             }
@@ -183,14 +191,14 @@ fn choose_boosts(mut writer: entropy.Writer, mut f: Frame, mut score: Inline[f32
         if best == 17 {
             break
         }
-        let step = boost_step(f, best)
+        let step = steps[best]
         f.boost[best] += step
-        score[best] -= real(index(step)) / real(64 * width(best) * f.channels)
+        score[best] -= whole(step) / real(64 * width(best) * f.channels)
     }
     let mut logp = 6u64
     for i in 0u64 .. 21 {
         let mut p = logp
-        for j in 0u64 .. index(f.boost[i] / boost_step(f, i)) {
+        for j in 0i32 .. f.boost[i] / steps[i] {
             entropy.put_bit(mut writer, true, p)
             p = 1
         }

@@ -29,104 +29,159 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 // All budgets here are in eighths of a bit.
-fn boost_step(f: Frame, i: u64) -> i64 noalloc {
-    let size = signed(f.m * width(i) * f.channels)
-    order.min(8 * size, order.max(48i64, size))
+fn boost_step(f: Frame, i: u64) -> i32 noalloc {
+    let size = small(f.m * width(i) * f.channels)
+    order.min(8 * size, order.max(48i32, size))
 }
 
 fn boosts(mut e: entropy.Decoder, mut f: Frame) noalloc {
-    let mut budget = signed(8 * f.budget)
+    let mut budget = 8 * f.budget
     let mut logp = 6u64
     limits(mut f)
     for i in f.start .. f.end {
         let step = boost_step(f, i)
         let mut p = logp
-        while signed(entropy.tell_frac(e) + 8 * p) < budget && f.boost[i] < f.cap[i] {
+        while entropy.tell_frac(e) + 8 * p < budget && f.boost[i] < f.cap[i] {
             if !entropy.bit_logp(mut e, p) {
                 break
             }
             f.boost[i] += step
-            budget -= step
+            budget = int.saturating_sub(budget, index(int.widen(step)))
             p = 1
         }
         if f.boost[i] > 0 {
             logp = order.max(2u64, logp - 1)
         }
     }
-    let tilt = if signed(entropy.tell_frac(e) + 48) <= budget {
-        signed(entropy.icdf(mut e, b"\x7e\x7c\x77\x6d\x57\x29\x13\x09\x04\x02\x00", 7))
+    let tilt = if entropy.tell_frac(e) + 48 <= budget {
+        entropy.icdf(mut e, b"\x7e\x7c\x77\x6d\x57\x29\x13\x09\x04\x02\x00", 7)
     } else {
-        5i64
+        5u64
     }
-    apply_trim(mut f, tilt)
+    apply_trim(mut f, small(tilt))
 }
 
 fn limits(mut f: Frame) noalloc {
     let row = 21 * (2 * f.lm + f.channels - 1)
     for i in f.start .. f.end {
-        let n = signed(f.m * width(i))
-        let size = n * signed(f.channels)
-        f.cap[i] = (CAP[row + i] + 64) * size / 4
-        f.threshold[i] = order.max(signed(8 * f.channels), 3 * n / 2)
+        let n = small(f.m * width(i))
+        f.cap[i] = (int.narrow(CAP[row + i]) + 64) * n * small(f.channels) / 4
+        f.threshold[i] = order.max(small(8 * f.channels), 3 * n / 2)
     }
 }
 
-fn apply_trim(mut f: Frame, tilt: i64) noalloc {
+fn apply_trim(mut f: Frame, tilt: i32) noalloc {
+    let slope = tilt - 5 - small(f.lm)
     for i in f.start .. f.end {
         let n = f.m * width(i)
-        f.trim[i] = (signed(f.channels * n * (f.end - i - 1)) * (tilt - 5 - signed(f.lm))) >> 3
+        f.trim[i] = (small(f.channels * n * (f.end - i - 1)) * slope) >> 3
         if n == 1 {
-            f.trim[i] -= signed(f.channels * 8)
+            f.trim[i] -= small(f.channels * 8)
         }
     }
 }
 
-fn curve(f: Frame, row: u64, i: u64) -> i64 noalloc {
+// The bits of every band live in three groups of eight. Bands outside the frame have no cap and
+// a threshold out of reach.
+type Wide = Simd[i32, 8]
+
+type Levels {
+    band: Inline[Wide, 3]
+}
+
+const ZERO: Inline[i32, 8] = [0; 8]
+
+const ORDER: Inline[i32, 24] = band_order()
+
+fn band_order() -> Inline[i32, 24] noalloc {
+    let mut t: Inline[i32, 24] = [0; 24]
+    for i in 0u64 .. 24 {
+        t[i] = small(i)
+    }
+    t
+}
+
+// Each row of the allocation table times the width of its band.
+const RATES: Inline[i32, 264] = rates()
+
+fn rates() -> Inline[i32, 264] noalloc {
+    let mut t: Inline[i32, 264] = [0; 264]
+    for row in 0u64 .. 11 {
+        for i in 0u64 .. 21 {
+            t[24 * row + i] = small(width(i)) * int.narrow(ALLOCATION[21 * row + i])
+        }
+    }
+    t
+}
+
+fn curve(f: Frame, row: u64) -> Levels noalloc {
+    let zero: Wide = simd.splat(0)
+    let mut levels = Levels(band: [zero; 3])
     if row == 0 {
-        return 0
+        return levels
     }
-    let base = if row >= 11 {
-        f.cap[i]
-    } else {
-        signed(f.channels * f.m * width(i)) * ALLOCATION[row * 21 + i] / 4
+    let shift = small(f.lm + f.channels - 1)
+    for k in 0u64 .. 3 {
+        let base: Wide = if row >= 11 {
+            inline.lanes(f.cap, 8 * k)
+        } else {
+            (inline.lanes(RATES, 24 * row + 8 * k) << shift) >> 2
+        }
+        let raised = simd.wrapping_add(base, inline.lanes(f.trim, 8 * k))
+        let some = raised & ~(raised >> 31) & ~simd.eq(base, zero)
+        levels.band[k] = simd.wrapping_add(some, inline.lanes(f.boost, 8 * k))
     }
-    if base == 0 {
-        return f.boost[i]
-    }
-    order.max(0i64, base + f.trim[i]) + f.boost[i]
+    levels
 }
 
-fn interpolate(mut f: Frame, row: u64, fraction: i64) -> i64 noalloc {
-    let floor = signed(8 * f.channels)
-    let mut sum = 0i64
-    let mut active = false
-    for j in 0u64 .. f.end - f.start {
-        let i = f.end - 1 - j
-        let mut n = curve(f, row, i)
-        if fraction > 0 {
-            n += fraction * order.max(0i64, curve(f, row + 1, i) - n) / 64
-        }
-        if n >= f.threshold[i] {
-            active = true
-        }
-        if !active {
-            n = if n >= floor {
-                floor
-            } else {
-                0
-            }
-        }
-        f.bits[i] = order.min(n, f.cap[i])
-        sum += f.bits[i]
+// Go part of the way from one row to the next. Bands above the last one to reach its threshold
+// keep one bit for each channel or nothing. Return the sum of all bands.
+fn interpolate(
+    f: Frame,
+    low: Levels,
+    high: Levels,
+    fraction: i32,
+    mut bits: Inline[i32, 24],
+) -> i32 noalloc {
+    let part: Wide = simd.splat(fraction)
+    let mut levels = low
+    let mut reached = 0u64
+    for k in 0u64 .. 3 {
+        let step = simd.wrapping_sub(high.band[k], low.band[k])
+        let rise: Simd[i16, 16] = simd.cast(step & ~(step >> 31))
+        let n = simd.wrapping_add(low.band[k], simd.madd_i16(rise, simd.cast(part)) >> 6)
+        let short = simd.lt(n, inline.lanes(f.threshold, 8 * k))
+        reached |= simd.bitmask(~short) << (8 * k)
+        levels.band[k] = n
     }
-    sum
+    let coded: Wide = simd.splat(int.narrow(64u32 - int.leading_zeros(reached)))
+    let floor: Wide = simd.splat(small(8 * f.channels))
+    let mut sum: Wide = simd.splat(0)
+    for k in 0u64 .. 3 {
+        let n = levels.band[k]
+        let keep = simd.lt(inline.lanes(ORDER, 8 * k), coded)
+        let v = (n & keep) | (floor & ~simd.lt(n, floor) & ~keep)
+        let cap: Wide = inline.lanes(f.cap, 8 * k)
+        let under = simd.lt(v, cap)
+        let used = (v & under) | (cap & ~under)
+        inline.set_lanes(mut bits, 8 * k, used)
+        sum = simd.wrapping_add(sum, used)
+    }
+    let mut parts = ZERO
+    inline.set_lanes(mut parts, 0, sum)
+    let mut total = 0i32
+    for v in parts {
+        total += v
+    }
+    total
 }
 
 fn fine_bits(mut f: Frame) noalloc {
-    let floor = signed(8 * f.channels)
-    let mut balance = 0i64
+    let channels = small(f.channels)
+    let floor = 8 * channels
+    let mut balance = 0i32
     for i in f.start .. f.coded {
-        let n = width(i) * f.m
+        let n = small(width(i) * f.m)
         let total = f.bits[i] + balance
         let mut bits = order.min(
             total,
@@ -137,13 +192,16 @@ fn fine_bits(mut f: Frame) noalloc {
             },
         )
         let mut excess = total - bits
-        let mut fine = 0i64
+        let mut fine = 0i32
         let mut priority = true
         if n > 1 {
-            let den = signed(
-                f.channels * n + flag(f.channels == 2 && n > 2 && !f.dual && i < f.intensity),
-            )
-            let log = den * (LOG_N[i] + signed(8 * f.lm))
+            let den = channels * n
+                + if channels == 2 && n > 2 && !f.dual && i < f.intensity {
+                    1
+                } else {
+                    0
+                }
+            let log = den * (int.narrow(LOG_N[i]) + small(8 * f.lm))
             let mut offset = log / 2 - den * 21
             if n == 2 {
                 offset += 2 * den
@@ -154,8 +212,8 @@ fn fine_bits(mut f: Frame) noalloc {
                 offset += log / 8
             }
             fine = order.min(
-                order.min(8i64, bits / floor),
-                order.max(0i64, bits + offset + 4 * den) / (8 * den),
+                order.min(8i32, bits / floor),
+                order.max(0i32, bits + offset + 4 * den) / (8 * den),
             )
             priority = fine * 8 * den >= bits + offset
             bits -= fine * floor
@@ -166,68 +224,74 @@ fn fine_bits(mut f: Frame) noalloc {
             priority = extra * floor >= excess - balance
             excess -= extra * floor
         }
-        f.fine[i] = index(fine)
+        f.fine[i] = index(int.widen(fine))
         f.priority[i] = priority
         f.bits[i] = bits
         balance = excess
     }
-    f.balance = balance
+    f.balance = int.widen(balance)
     for i in f.coded .. f.end {
-        f.fine[i] = index(f.bits[i] / floor)
+        f.fine[i] = index(int.widen(f.bits[i] / floor))
         f.priority[i] = f.fine[i] == 0
         f.bits[i] = 0
     }
 }
 
 type Allocation {
-    total: i64,
-    used: i64,
-    skip: i64,
-    intensity: i64,
-    dual: i64
+    total: i32,
+    used: i32,
+    skip: i32,
+    intensity: i32,
+    dual: i32
 }
 
 fn distribution(mut f: Frame, tell: u64) -> Allocation noalloc {
-    let mut total = signed(int.saturating_sub(f.budget * 8, tell + 1))
-    if f.transient && f.lm >= 2 && total >= signed(8 * (f.lm + 2)) {
+    let mut total = small(int.saturating_sub(f.budget * 8, tell + 1))
+    if f.transient && f.lm >= 2 && total >= small(8 * (f.lm + 2)) {
         f.reserve = 8
         total -= 8
     }
     let skip = if total >= 8 {
-        8i64
+        8i32
     } else {
-        0i64
+        0i32
     }
     total -= skip
-    let mut intensity = 0i64
-    let mut dual = 0i64
-    if f.channels == 2 && LOG_FRAC[f.end - f.start] <= total {
-        intensity = LOG_FRAC[f.end - f.start]
+    let mut intensity = 0i32
+    let mut dual = 0i32
+    if f.channels == 2 && int.narrow(LOG_FRAC[f.end - f.start]) <= total {
+        intensity = int.narrow(LOG_FRAC[f.end - f.start])
         total -= intensity
         if total >= 8 {
             dual = 8
             total -= 8
         }
     }
-    let mut low = 0u64
-    let mut high = 11u64
-    while low + 1 < high {
-        let mid = (low + high) / 2
-        if interpolate(mut f, mid, 0) > total {
-            high = mid
+    let mut bits: Inline[i32, 24] = [0; 24]
+    let mut row = 0u64
+    let mut end = 11u64
+    let mut low = curve(f, 0)
+    let mut high = curve(f, 11)
+    while row + 1 < end {
+        let mid = (row + end) / 2
+        let levels = curve(f, mid)
+        if interpolate(f, levels, levels, 0, mut bits) > total {
+            end = mid
+            high = levels
         } else {
-            low = mid
+            row = mid
+            low = levels
         }
     }
-    let mut frac = 0i64
-    let mut step = 32i64
+    let mut frac = 0i32
+    let mut step = 32i32
     while step > 0 {
-        if interpolate(mut f, low, frac + step) <= total {
+        if interpolate(f, low, high, frac + step, mut bits) <= total {
             frac += step
         }
-        step /= 2
+        step >>= 1
     }
-    let used = interpolate(mut f, low, frac)
+    let used = interpolate(f, low, high, frac, mut f.bits)
     f.coded = f.end
     Allocation(total: total, used: used, skip: skip, intensity: intensity, dual: dual)
 }
@@ -235,7 +299,7 @@ fn distribution(mut f: Frame, tell: u64) -> Allocation noalloc {
 // Drop bands below the threshold until the bitstream has an explicit
 // skip decision. An encoder can keep this first eligible band.
 fn next_skip(mut f: Frame, mut a: Allocation, drop: bool) -> bool noalloc {
-    let floor = signed(8 * f.channels)
+    let floor = small(8 * f.channels)
     let mut explicit = drop
     loop {
         let j = f.coded - 1
@@ -244,9 +308,9 @@ fn next_skip(mut f: Frame, mut a: Allocation, drop: bool) -> bool noalloc {
             return false
         }
         let left = a.total - a.used
-        let span = signed(EDGE[f.coded] - EDGE[f.start])
-        let rem = order.max(0i64, left % span - signed(EDGE[j] - EDGE[f.start]))
-        let mut band = f.bits[j] + left / span * signed(width(j)) + rem
+        let span = small(EDGE[f.coded] - EDGE[f.start])
+        let rem = order.max(0i32, left % span - small(EDGE[j] - EDGE[f.start]))
+        let mut band = f.bits[j] + left / span * small(width(j)) + rem
         if band >= order.max(f.threshold[j], floor + 8) {
             if !explicit {
                 return true
@@ -257,7 +321,7 @@ fn next_skip(mut f: Frame, mut a: Allocation, drop: bool) -> bool noalloc {
         }
         a.used -= f.bits[j] + a.intensity
         if a.intensity > 0 {
-            a.intensity = LOG_FRAC[j - f.start]
+            a.intensity = int.narrow(LOG_FRAC[j - f.start])
         }
         f.bits[j] = if band >= floor {
             floor
@@ -290,12 +354,12 @@ fn allocate(mut e: entropy.Decoder, mut f: Frame) noalloc {
     distribute_remaining(mut f, a.total - a.used)
 }
 
-fn distribute_remaining(mut f: Frame, remaining: i64) noalloc {
-    let span = signed(EDGE[f.coded] - EDGE[f.start])
+fn distribute_remaining(mut f: Frame, remaining: i32) noalloc {
+    let span = small(EDGE[f.coded] - EDGE[f.start])
     let per = remaining / span
     let mut rem = remaining % span
     for j in f.start .. f.coded {
-        let w = signed(width(j))
+        let w = small(width(j))
         let extra = order.min(w, rem)
         f.bits[j] += per * w + extra
         rem -= extra
