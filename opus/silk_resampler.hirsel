@@ -57,29 +57,82 @@ fn stereo_mix(mut st: State, mut w: Work, n: u64, pred: Inline[i64, 2], stereo: 
     let denom = 65536 / si(len)
     let da = round_shift((pred[0] - st.pred[0]) * denom, 16)
     let db = round_shift((pred[1] - st.pred[1]) * denom, 16)
-    for i in 0u64 .. n {
-        let a = if i < len {
-            st.pred[0] + si(i + 1) * da
-        } else {
-            pred[0]
+    let mut a: Shorts = simd.wrapping_add(
+        simd.splat(short(st.pred[0])),
+        simd.wrapping_mul(simd.splat(short(da)), inline.lanes(COUNT, 0)),
+    )
+    let mut b: Shorts = simd.wrapping_add(
+        simd.splat(short(st.pred[1])),
+        simd.wrapping_mul(simd.splat(short(db)), inline.lanes(COUNT, 0)),
+    )
+    let mut more_a: Shorts = simd.splat(short(8 * da))
+    let mut more_b: Shorts = simd.splat(short(8 * db))
+    for k in 0u64 .. n / 8 {
+        if k == st.khz {
+            a = simd.splat(short(pred[0]))
+            b = simd.splat(short(pred[1]))
+            more_a = simd.splat(0)
+            more_b = simd.splat(0)
         }
-        let b = if i < len {
-            st.pred[1] + si(i + 1) * db
-        } else {
-            pred[1]
-        }
-        let mid = long(w.pcm[i + 1])
-        let sum = long(w.pcm[i]) + 2 * mid + long(w.pcm[i + 2])
-        let side = long(w.pcm[323 + i]) * 256 + ((sum * a) >> 7) + ((mid * b) >> 5)
-        w.pcm[323 + i] = short(sat16(round_shift(side, 8)))
+        let i = 8 * k
+        let m0: Shorts = inline.lanes(w.pcm, i)
+        let m1: Shorts = inline.lanes(w.pcm, i + 1)
+        let m2: Shorts = inline.lanes(w.pcm, i + 2)
+        let side: Shorts = inline.lanes(w.pcm, 323 + i)
+        let low = predicted(
+            low_pairs(m0, m1),
+            low_pairs(m1, m2),
+            low_pairs(a, a),
+            low_side(side, m1, b),
+        )
+        let high = predicted(
+            high_pairs(m0, m1),
+            high_pairs(m1, m2),
+            high_pairs(a, a),
+            high_side(side, m1, b),
+        )
+        inline.set_lanes(mut w.pcm, 323 + i, (simd.pack_saturating(low, high) : Shorts))
+        a = simd.wrapping_add(a, more_a)
+        b = simd.wrapping_add(b, more_b)
     }
     st.pred = pred
-    for i in 1u64 .. n + 1 {
-        let mid = w.pcm[i]
-        let side = w.pcm[322 + i]
-        w.pcm[i] = int.saturating_add(mid, side)
-        w.pcm[322 + i] = int.saturating_sub(mid, side)
+    for k in 0u64 .. n / 8 {
+        let mid: Shorts = inline.lanes(w.pcm, 1 + 8 * k)
+        let side: Shorts = inline.lanes(w.pcm, 323 + 8 * k)
+        inline.set_lanes(mut w.pcm, 1 + 8 * k, simd.saturating_add(mid, side))
+        inline.set_lanes(mut w.pcm, 323 + 8 * k, simd.saturating_sub(mid, side))
     }
+}
+
+const COUNT: Inline[i16, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+
+fn low_pairs(a: Shorts, b: Shorts) -> Shorts noalloc {
+    simd.shuffle(a, b, [0, 8, 1, 9, 2, 10, 3, 11])
+}
+
+fn high_pairs(a: Shorts, b: Shorts) -> Shorts noalloc {
+    simd.shuffle(a, b, [4, 12, 5, 13, 6, 14, 7, 15])
+}
+
+// The side channel in Q13 plus the part predicted from the mid channel itself.
+fn low_side(side: Shorts, mid: Shorts, b: Shorts) -> Ints noalloc {
+    simd.madd_i16(low_pairs(side, mid), low_pairs(simd.splat(8192), b))
+}
+
+fn high_side(side: Shorts, mid: Shorts, b: Shorts) -> Ints noalloc {
+    simd.madd_i16(high_pairs(side, mid), high_pairs(simd.splat(8192), b))
+}
+
+// Add the part predicted from the smoothed mid channel, m0 + 2 * m1 + m2. Its product with the
+// gain takes 33 bits, so the two halves are shifted apart and their low bits carried over.
+fn predicted(first: Shorts, second: Shorts, gain: Shorts, direct: Ints) -> Ints noalloc {
+    let p = simd.madd_i16(first, gain)
+    let q = simd.madd_i16(second, gain)
+    let ones: Ints = simd.splat(127)
+    let carry = simd.wrapping_add(p & ones, q & ones) >> 7
+    let smooth = simd.wrapping_add(simd.wrapping_add(p >> 7, q >> 7), carry)
+    let sum = simd.wrapping_add(smooth, direct >> 5)
+    simd.wrapping_add(sum, simd.splat(128)) >> 8
 }
 
 // One allpass section of the 2x cascades in Q10. The three gains of a chain
