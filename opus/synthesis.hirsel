@@ -159,6 +159,17 @@ fn scale(mut x: Inline[f32, 4368], from: u64, to: u64, n: u64, gain: f32) noallo
     }
 }
 
+fn scale_in_place(mut x: Inline[f32, 4368], at: u64, n: u64, gain: f32) noalloc {
+    let four = n / 4
+    let wide: Four = simd.splat(gain)
+    for k in 0u64 .. four {
+        inline.set_lanes(mut x, at + 4 * k, simd.mul(wide, inline.lanes(x, at + 4 * k)))
+    }
+    for j in 4 * four .. n {
+        x[at + j] = x[at + j] * gain
+    }
+}
+
 fn clear(mut x: Inline[f32, 4368], from: u64, to: u64) noalloc {
     let eight = (to - from) / 8
     let zero: Eight = simd.splat(0.0)
@@ -217,7 +228,7 @@ fn synthesis(
                 std.float.exp2_f32(lg)
             }
             let at = c * 960 + f.m * EDGE[i]
-            scale(mut s.x, at, at, f.m * width(i), gain)
+            scale_in_place(mut s.x, at, f.m * width(i), gain)
         }
         clear(mut s.x, c * 960 + last, c * 960 + n)
     }

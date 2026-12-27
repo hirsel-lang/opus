@@ -74,7 +74,7 @@ fn normalize(mut s: Spectrum, at: u64, n: u64, gain: f32) noalloc {
     for j in at .. at + n {
         sum += s.x[j] * s.x[j]
     }
-    scale(mut s.x, at, at, n, gain / float.sqrt(sum))
+    scale_in_place(mut s.x, at, n, gain / float.sqrt(sum))
 }
 
 // Turn each value with the one `step` later, first upwards and then back down. From a step of
@@ -241,7 +241,7 @@ fn pulses(
         touched(s, at, n / blocks, blocks)
     }
     let total: i32 = int.narrow(energy)
-    scale(mut s.x, at, at, n, gain / float.sqrt(float.from_int(total)))
+    scale_in_place(mut s.x, at, n, gain / float.sqrt(float.from_int(total)))
     spread_pulses(mut s, at, n, count, blocks)
     mask
 }
