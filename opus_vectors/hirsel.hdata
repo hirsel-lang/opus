@@ -1,10 +1,12 @@
 pkg_v1.Package(
     name: "hirsel.ai/opus_vectors",
     version: "1.0.1",
-    min_hirsel: "0.5.0",
+    min_hirsel: "0.6.0",
     description: Some("RFC 8251 vector prefixes shared by the Opus conformance laws."),
     topics: Some(["opus", "audio", "testing", "conformance", "rfc8251"]),
+    license: Some("MIT AND BSD-3-Clause"),
     charge: ChargeV1,
+    assets: Some(["NOTICES.md", "COPYING.opus"]),
     sources: [("vectors.hirsel", "vectors")],
     dependencies: [],
 )

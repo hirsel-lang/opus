@@ -5,7 +5,7 @@ libopus and includes the upstream RFC 8251 comparison utility source.
 
 ## libopus 1.5.2
 
-- **Source:** https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
+- **Source:** https://github.com/xiph/opus/tree/ddbe48383984d56acd9e1ab6a090c54ca6b735a6 (`ddbe48383984d56acd9e1ab6a090c54ca6b735a6`, release `v1.5.2`; tarball https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz)
 - **Copyright:** Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic,
   Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell,
   Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon
@@ -14,14 +14,14 @@ libopus and includes the upstream RFC 8251 comparison utility source.
   [`COPYING.opus`](COPYING.opus) (IETF IPR 1524, 1914, and 1526).
 - **Artifacts covered:**
   - `native/opus.wasm` (standard libopus 1.5.2 WebAssembly SIMD128 module)
-  - `opus_dnn/native/opus_dnn.wasm` (libopus 1.5.2 WebAssembly SIMD128 module
-    built with `--enable-dred --enable-osce`, including Xiph's bundled DRED
-    and OSCE neural model weights)
+  - `opus_dnn/native/opus_dnn.wasm` (see [`opus_dnn/NOTICES.md`](opus_dnn/NOTICES.md))
   - `scripts/opus_compare.c` (Xiph RFC 8251 perceptual comparison utility,
     BSD-3-Clause)
-  - The unmodified libopus 1.5.2 release and RFC 8251 test vectors that
-    `scripts/test-neural.sh` and `scripts/test-rfc8251.sh` download, pinned by
-    SHA-256, as test references. They are not redistributed here.
+  - Full-length RFC 8251 test vectors downloaded by `scripts/test-neural.sh` and
+    `scripts/test-rfc8251.sh`, pinned by SHA-256, are not redistributed in the
+    scripts; verbatim prefixes of `testvector01`, `testvector07`, and
+    `testvector12` ARE redistributed in `hirsel.ai/opus_vectors` (see
+    [`opus_vectors/NOTICES.md`](opus_vectors/NOTICES.md)).
   - `c/vec_wasm.h` (WebAssembly SIMD versions of the kernels in libopus
     `dnn/vec.h`, BSD-3-Clause)
 

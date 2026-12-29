@@ -3,12 +3,14 @@ pkg_v1.Workspace(
     root_package: Some(Package(
         name: "hirsel.ai/opus_native",
         version: "1.2.5",
-        min_hirsel: "0.5.0",
+        min_hirsel: "0.6.0",
         description: Some(
             "Contained libopus 1.5.2 VoIP encoder and decoder (48 kHz mono/stereo, FEC, PLC and DTX).",
         ),
         topics: Some(["opus", "audio", "codec", "voip", "media"]),
+        license: Some("MIT AND BSD-3-Clause"),
         charge: ChargeV1,
+        assets: Some(["NOTICES.md", "COPYING.opus"]),
         sources: [("opus_native.hirsel", "opus_native"), ("native.hirsel", "native")],
         dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
         tests: Some(Tests(

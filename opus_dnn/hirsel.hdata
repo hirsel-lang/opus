@@ -1,12 +1,14 @@
 pkg_v1.Package(
     name: "hirsel.ai/opus_dnn",
     version: "1.0.5",
-    min_hirsel: "0.5.0",
+    min_hirsel: "0.6.0",
     description: Some(
         "Contained libopus 1.5.2 VoIP encoder and decoder with DRED, deep PLC and OSCE neural weights.",
     ),
     topics: Some(["opus", "audio", "voip", "plc", "dred"]),
+    license: Some("MIT AND BSD-3-Clause"),
     charge: ChargeV1,
+    assets: Some(["NOTICES.md", "COPYING.opus"]),
     sources: [("opus_dnn.hirsel", "opus_dnn"), ("native.hirsel", "native")],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
     tests: Some(Tests(
