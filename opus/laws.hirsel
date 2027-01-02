@@ -991,3 +991,159 @@ fn voice_loss_playout() {
     }
     stereo_playout()
 }
+
+type EntropyOp = Bit(bool, u64) | Uniform(u64, u64) | Raw(u64, u64)
+
+fn gen_entropy_ops() -> std.prop.Gen[List[EntropyOp]] {
+    let op_gen = std.prop.make(
+        fn(mut s: std.prop.Source) -> EntropyOp nowait {
+            let kind = std.prop.below(mut s, 3)
+            if kind == 0 {
+                let one = std.prop.below(mut s, 2) == 1
+                let logp = 1u64 + std.prop.below(mut s, 8)
+                Bit(one, logp)
+            } else if kind == 1 {
+                let total = 2u64 + std.prop.below(mut s, 1024)
+                let val = std.prop.below(mut s, total)
+                Uniform(val, total)
+            } else {
+                let bits = 1u64 + std.prop.below(mut s, 12)
+                let val = std.prop.below(mut s, 1u64 << bits)
+                Raw(val, bits)
+            }
+        },
+        fn(_op: EntropyOp, mut out: String) nowait {
+            string.push(mut out, "EntropyOp")
+        },
+    )
+    std.prop.list_of(take op_gen, 1, 24)
+}
+
+@test
+fn law_prop_packet_framing() {
+    let mut cfg = std.prop.config()
+    cfg.seed = 0x0905_f4a3_0001u64
+    cfg.cases = 256
+    assert(
+        std.prop.check(
+            cfg,
+            std.prop.bytes_of(0, 512),
+            fn(data: Bytes) -> Result[(), String] nowait {
+                let mut p = opus.packet()
+                match opus.parse(mut p, data) {
+                    Ok(total_samples) => {
+                        if p.count == 0 || p.count > 48 {
+                            return Error("invalid frame count")
+                        }
+                        if p.samples_per_frame == 0
+                            || p.count * p.samples_per_frame != total_samples
+                            || total_samples > opus.MAX_SAMPLES {
+                            return Error("sample count invariant broken")
+                        }
+                        if p.packet_bytes != list.len(data) || p.payload > list.len(data) {
+                            return Error("packet bounds mismatch")
+                        }
+                        let mut sum = 0u64
+                        for i in 0u64 .. p.count {
+                            if p.lengths[i] > 1275 {
+                                return Error("frame exceeds 1275 bytes")
+                            }
+                            sum += p.lengths[i]
+                        }
+                        if p.payload + sum > list.len(data) {
+                            return Error("frame lengths exceed payload")
+                        }
+                    },
+                    Error(_) => {},
+                }
+                let mut dp = opus.packet()
+                match opus.parse_delimited(mut dp, data) {
+                    Ok(total_samples) => {
+                        if dp.packet_bytes == 0 || dp.packet_bytes > list.len(data) {
+                            return Error("delimited packet_bytes out of range")
+                        }
+                        if dp.count == 0
+                            || dp.count > 48
+                            || dp.count * dp.samples_per_frame != total_samples
+                            || total_samples > opus.MAX_SAMPLES {
+                            return Error("delimited sample count invariant broken")
+                        }
+                        let prefix = list.slice(data, 0, dp.packet_bytes)
+                        let mut rp = opus.packet()
+                        if opus.parse_delimited(mut rp, prefix) != Ok(total_samples) {
+                            return Error("delimited prefix failed to re-parse")
+                        }
+                        if rp.packet_bytes != dp.packet_bytes || rp.count != dp.count {
+                            return Error("delimited re-parse disagreed")
+                        }
+                        for i in 0u64 .. dp.count {
+                            if rp.lengths[i] != dp.lengths[i] {
+                                return Error("delimited frame length disagreed")
+                            }
+                        }
+                    },
+                    Error(_) => {},
+                }
+                Ok(())
+            },
+        )
+            == Ok(()),
+    )
+}
+
+@test
+fn law_prop_entropy_roundtrip() {
+    let mut cfg = std.prop.config()
+    cfg.seed = 0x0905_e701_0002u64
+    cfg.cases = 256
+    assert(
+        std.prop.check(
+            cfg,
+            gen_entropy_ops(),
+            fn(ops: List[EntropyOp]) -> Result[(), String] nowait {
+                let mut w = entropy.writer()
+                for op in ops {
+                    match op {
+                        Bit(one, logp) => entropy.put_bit(mut w, one, logp),
+                        Uniform(val, total) => entropy.put_uniform(mut w, val, total),
+                        Raw(val, bits) => entropy.put_raw(mut w, val, bits),
+                    }
+                }
+                let mut packet: Bytes = list.new()
+                list.fill(mut packet, 80, 0)
+                if !entropy.finish(mut w, mut packet) {
+                    return Error("entropy writer failed to finish within 79 bytes")
+                }
+                let frame = list.slice(packet, 1, 80)
+                let mut d = entropy.start(frame)
+                for op in ops {
+                    match op {
+                        Bit(one, logp) => {
+                            if entropy.bit_logp(mut d, logp) != one {
+                                return Error("bit_logp mismatch")
+                            }
+                        },
+                        Uniform(val, total) => {
+                            if entropy.uniform(mut d, total) != val {
+                                return Error("uniform mismatch")
+                            }
+                        },
+                        Raw(val, bits) => {
+                            if entropy.raw(mut d, bits) != val {
+                                return Error("raw mismatch")
+                            }
+                        },
+                    }
+                }
+                if entropy.failed(d) {
+                    return Error("entropy decoder reported corrupt")
+                }
+                if entropy.final_range(d) != entropy.encoder_range(w) {
+                    return Error("final range mismatch")
+                }
+                Ok(())
+            },
+        )
+            == Ok(()),
+    )
+}
