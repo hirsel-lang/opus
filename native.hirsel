@@ -4,28 +4,28 @@ pub fn encoder_create(
     f: Foreign[opus_native.Opus],
     channels: i32,
     mut err: Bytes,
-) -> Result[Option[foreign.Ptr[opus_native.EncoderHandle]], foreign.GuestStop]
+) -> Result[Option[foreign.Ptr[opus_native.EncoderHandle]], foreign.GuestStop] nowait
 
 pub fn encoder_destroy(
     f: Foreign[opus_native.Opus],
     take enc: foreign.Ptr[opus_native.EncoderHandle],
-) -> Result[(), foreign.GuestStop]
+) -> Result[(), foreign.GuestStop] nowait
 
 pub fn decoder_create(
     f: Foreign[opus_native.Opus],
     channels: i32,
     mut err: Bytes,
-) -> Result[Option[foreign.Ptr[opus_native.DecoderHandle]], foreign.GuestStop]
+) -> Result[Option[foreign.Ptr[opus_native.DecoderHandle]], foreign.GuestStop] nowait
 
 pub fn decoder_destroy(
     f: Foreign[opus_native.Opus],
     take dec: foreign.Ptr[opus_native.DecoderHandle],
-) -> Result[(), foreign.GuestStop]
+) -> Result[(), foreign.GuestStop] nowait
 
 pub fn decoder_reset(
     f: Foreign[opus_native.Opus],
     dec: foreign.Ptr[opus_native.DecoderHandle],
-) -> Result[i32, foreign.GuestStop]
+) -> Result[i32, foreign.GuestStop] nowait
 
 pub fn encode_i16(
     f: Foreign[opus_native.Opus],
@@ -34,7 +34,7 @@ pub fn encode_i16(
     frame_samples: u32,
     pcm: Bytes,
     mut out: Bytes,
-) -> Result[i32, foreign.GuestStop]
+) -> Result[i32, foreign.GuestStop] nowait
 
 pub fn encode_f32(
     f: Foreign[opus_native.Opus],
@@ -43,7 +43,7 @@ pub fn encode_f32(
     frame_samples: u32,
     pcm: Bytes,
     mut out: Bytes,
-) -> Result[i32, foreign.GuestStop]
+) -> Result[i32, foreign.GuestStop] nowait
 
 pub fn decode_i16(
     f: Foreign[opus_native.Opus],
@@ -53,7 +53,7 @@ pub fn decode_i16(
     packet: Bytes,
     fec: i32,
     mut pcm: Bytes,
-) -> Result[i32, foreign.GuestStop]
+) -> Result[i32, foreign.GuestStop] nowait
 
 pub fn decode_plc_i16(
     f: Foreign[opus_native.Opus],
@@ -61,7 +61,7 @@ pub fn decode_plc_i16(
     channels: u32,
     frame_samples: u32,
     mut pcm: Bytes,
-) -> Result[i32, foreign.GuestStop]
+) -> Result[i32, foreign.GuestStop] nowait
 
 pub fn decode_f32(
     f: Foreign[opus_native.Opus],
@@ -71,7 +71,7 @@ pub fn decode_f32(
     packet: Bytes,
     fec: i32,
     mut pcm: Bytes,
-) -> Result[i32, foreign.GuestStop]
+) -> Result[i32, foreign.GuestStop] nowait
 
 pub fn decode_plc_f32(
     f: Foreign[opus_native.Opus],
@@ -79,74 +79,74 @@ pub fn decode_plc_f32(
     channels: u32,
     frame_samples: u32,
     mut pcm: Bytes,
-) -> Result[i32, foreign.GuestStop]
+) -> Result[i32, foreign.GuestStop] nowait
 
 pub fn set_bitrate(
     f: Foreign[opus_native.Opus],
     enc: foreign.Ptr[opus_native.EncoderHandle],
     value: i32,
-) -> Result[i32, foreign.GuestStop]
+) -> Result[i32, foreign.GuestStop] nowait
 
 pub fn set_complexity(
     f: Foreign[opus_native.Opus],
     enc: foreign.Ptr[opus_native.EncoderHandle],
     value: i32,
-) -> Result[i32, foreign.GuestStop]
+) -> Result[i32, foreign.GuestStop] nowait
 
 pub fn set_fec(
     f: Foreign[opus_native.Opus],
     enc: foreign.Ptr[opus_native.EncoderHandle],
     value: i32,
-) -> Result[i32, foreign.GuestStop]
+) -> Result[i32, foreign.GuestStop] nowait
 
 pub fn set_dtx(
     f: Foreign[opus_native.Opus],
     enc: foreign.Ptr[opus_native.EncoderHandle],
     value: i32,
-) -> Result[i32, foreign.GuestStop]
+) -> Result[i32, foreign.GuestStop] nowait
 
 pub fn set_packet_loss_percent(
     f: Foreign[opus_native.Opus],
     enc: foreign.Ptr[opus_native.EncoderHandle],
     value: i32,
-) -> Result[i32, foreign.GuestStop]
+) -> Result[i32, foreign.GuestStop] nowait
 
 pub fn get_lookahead(
     f: Foreign[opus_native.Opus],
     enc: foreign.Ptr[opus_native.EncoderHandle],
-) -> Result[i32, foreign.GuestStop]
+) -> Result[i32, foreign.GuestStop] nowait
 
 pub fn set_dred_duration(
     f: Foreign[opus_native.Opus],
     enc: foreign.Ptr[opus_native.EncoderHandle],
     value: i32,
-) -> Result[i32, foreign.GuestStop]
+) -> Result[i32, foreign.GuestStop] nowait
 
 pub fn decoder_set_complexity(
     f: Foreign[opus_native.Opus],
     dec: foreign.Ptr[opus_native.DecoderHandle],
     value: i32,
-) -> Result[i32, foreign.GuestStop]
+) -> Result[i32, foreign.GuestStop] nowait
 
 pub fn dred_decoder_create(
     f: Foreign[opus_native.Opus],
     mut err: Bytes,
-) -> Result[Option[foreign.Ptr[opus_native.DredDecoderHandle]], foreign.GuestStop]
+) -> Result[Option[foreign.Ptr[opus_native.DredDecoderHandle]], foreign.GuestStop] nowait
 
 pub fn dred_decoder_destroy(
     f: Foreign[opus_native.Opus],
     take dred_dec: foreign.Ptr[opus_native.DredDecoderHandle],
-) -> Result[(), foreign.GuestStop]
+) -> Result[(), foreign.GuestStop] nowait
 
 pub fn dred_alloc(
     f: Foreign[opus_native.Opus],
     mut err: Bytes,
-) -> Result[Option[foreign.Ptr[opus_native.DredHandle]], foreign.GuestStop]
+) -> Result[Option[foreign.Ptr[opus_native.DredHandle]], foreign.GuestStop] nowait
 
 pub fn dred_free(
     f: Foreign[opus_native.Opus],
     take dred: foreign.Ptr[opus_native.DredHandle],
-) -> Result[(), foreign.GuestStop]
+) -> Result[(), foreign.GuestStop] nowait
 
 pub fn dred_parse(
     f: Foreign[opus_native.Opus],
@@ -155,7 +155,7 @@ pub fn dred_parse(
     packet: Bytes,
     max_dred_samples: u32,
     mut end: Bytes,
-) -> Result[i32, foreign.GuestStop]
+) -> Result[i32, foreign.GuestStop] nowait
 
 pub fn dred_decode_i16(
     f: Foreign[opus_native.Opus],
@@ -165,7 +165,7 @@ pub fn dred_decode_i16(
     dred_offset: u32,
     frame_samples: u32,
     mut pcm: Bytes,
-) -> Result[i32, foreign.GuestStop]
+) -> Result[i32, foreign.GuestStop] nowait
 
 pub fn dred_decode_f32(
     f: Foreign[opus_native.Opus],
@@ -175,4 +175,4 @@ pub fn dred_decode_f32(
     dred_offset: u32,
     frame_samples: u32,
     mut pcm: Bytes,
-) -> Result[i32, foreign.GuestStop]
+) -> Result[i32, foreign.GuestStop] nowait

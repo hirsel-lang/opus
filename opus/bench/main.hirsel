@@ -1,4 +1,4 @@
-pub fn main(argv: Args, clock: Clock, out: Stdout) -> Result[(), String] waits {
+pub fn main(argv: Args, clock: Clock, out: Stdout) -> Result[(), String] {
     let data = packets.fixture()
     assert(list.len(data) == 640)
     if args.len(argv) > 0 {
@@ -44,7 +44,7 @@ pub fn main(argv: Args, clock: Clock, out: Stdout) -> Result[(), String] waits {
 // Six independent stream histories with one caller-owned scratch area.
 // The clock surrounds the entire batch. Each history has a different
 // packet phase. Exercise a burst, FEC before the arriving frame and DTX.
-fn deadline(clock: Clock, out: Stdout, data: Bytes) -> Result[(), String] waits {
+fn deadline(clock: Clock, out: Stdout, data: Bytes) -> Result[(), String] {
     let mut decoders: Inline[opus.Decoder, 6] = [opus.decoder(Mono); 6]
     let mut work = opus.scratch()
     let mut pcm: List[f32] = list.with_capacity(960)

@@ -49,7 +49,7 @@ fn pad2(n: u64) -> String {
     s
 }
 
-pub fn main(f: Foreign[opus_native.Opus], d: Dir, out: Stdout) -> Result[(), String] waits {
+pub fn main(f: Foreign[opus_native.Opus], d: Dir, out: Stdout) -> Result[(), String] {
     for n in 1u64 .. 13 {
         let num = pad2(n)
         let mut bit_name: String = string.with_capacity(20)

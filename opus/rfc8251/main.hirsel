@@ -16,7 +16,7 @@ fn run(
     number: String,
     data: Bytes,
     channels: opus.Channels,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let stride = if channels == Mono {
         1u64
     } else {
@@ -109,7 +109,7 @@ fn run(
     Ok(())
 }
 
-pub fn main(d: Dir, out: Stdout) -> Result[(), String] waits {
+pub fn main(d: Dir, out: Stdout) -> Result[(), String] {
     for n in 1u64 .. 13 {
         let number = if n < 10 {
             "0\(n)"

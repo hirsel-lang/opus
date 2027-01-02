@@ -1,4 +1,4 @@
-pub fn main(f: Foreign[opus_native.Opus], out: Stdout) -> Result[(), String] waits {
+pub fn main(f: Foreign[opus_native.Opus], out: Stdout) -> Result[(), String] {
     let data = packets.fixture()
     assert(list.len(data) == 640)
     let mut d = result.unwrap(opus_native.decoder(f, Mono))

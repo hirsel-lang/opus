@@ -76,7 +76,7 @@ fn check_profiles(mut enc: opus.EncodeScratch) {
     }
 }
 
-fn stereo(out: Stdout, data: Bytes) -> Result[(), String] waits {
+fn stereo(out: Stdout, data: Bytes) -> Result[(), String] {
     let mut enc = opus.encode_scratch()
     let mut work = opus.scratch()
     check_playout(data, mut work)?

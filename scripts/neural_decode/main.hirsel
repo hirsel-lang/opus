@@ -86,7 +86,7 @@ fn encode_difference(
     Ok(None)
 }
 
-fn read(d: Dir, name: String) -> Result[Bytes, String] waits {
+fn read(d: Dir, name: String) -> Result[Bytes, String] {
     let mut b: Bytes = list.new()
     match std.file.read(d, mut b, name) {
         Ok(()) => Ok(take b),
@@ -94,7 +94,7 @@ fn read(d: Dir, name: String) -> Result[Bytes, String] waits {
     }
 }
 
-pub fn main(f: Foreign[opus_dnn.Opus], d: Dir) -> Result[(), String] waits {
+pub fn main(f: Foreign[opus_dnn.Opus], d: Dir) -> Result[(), String] {
     match encode_difference(f, read(d, "speech.pcm")?, read(d, "redundancy.bit")?) {
         Ok(None) => {},
         Ok(Some(packet)) => return Error("encoded packet \(packet) differs from upstream"),

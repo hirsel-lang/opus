@@ -1,5 +1,5 @@
 //! Offline encoder interop. Fixed-size records for the mono CELT profile.
-pub fn main(dir: Dir, argv: Args, out: Stdout) -> Result[(), String] waits {
+pub fn main(dir: Dir, argv: Args, out: Stdout) -> Result[(), String] {
     if args.len(argv) != 0 {
         if args.len(argv) == 1 && args.get(argv, 0) == Some("--decode") {
             return decode_packets(dir, out)
@@ -46,7 +46,7 @@ pub fn main(dir: Dir, argv: Args, out: Stdout) -> Result[(), String] waits {
     Ok(())
 }
 
-fn decode_packets(dir: Dir, out: Stdout) -> Result[(), String] waits {
+fn decode_packets(dir: Dir, out: Stdout) -> Result[(), String] {
     let mut packets: Bytes = list.new()
     let mut ranges: Bytes = list.new()
     let Ok(()) = std.file.read(dir, mut packets, "packets.bin") else {

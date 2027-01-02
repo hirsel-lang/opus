@@ -2,7 +2,7 @@
 //! Each record has little-endian u16 payload size and duration, then u8
 //! operation (0 decode, 1 loss, 2 FEC, add 4 for reset), u8 channels and
 //! the packet. Output is u32 samples (zero on error), u32 range and PCM16.
-pub fn main(d: Dir, out: Stdout) -> Result[(), String] waits {
+pub fn main(d: Dir, out: Stdout) -> Result[(), String] {
     let mut cases: Bytes = list.new()
     let Ok(()) = std.file.read(d, mut cases, "cases.bin") else {
         return Error("missing cases.bin")

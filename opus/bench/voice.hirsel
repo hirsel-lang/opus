@@ -245,7 +245,7 @@ fn speech180(block: u64, mut pcm: Bytes) noalloc {
     }
 }
 
-fn plc_matrix(clock: Clock, out: Stdout) -> Result[(), String] waits {
+fn plc_matrix(clock: Clock, out: Stdout) -> Result[(), String] {
     let mut enc = opus.encoder()
     let mut ew = opus.encode_scratch()
     let mut mic = buffer(3840)
@@ -336,7 +336,7 @@ fn plc_matrix(clock: Clock, out: Stdout) -> Result[(), String] waits {
     Ok(())
 }
 
-fn voice(clock: Clock, out: Stdout, data: Bytes) -> Result[(), String] waits {
+fn voice(clock: Clock, out: Stdout, data: Bytes) -> Result[(), String] {
     let mut work = opus.scratch()
     let mut enc = opus.encode_scratch()
     check_playout(data, mut work)?

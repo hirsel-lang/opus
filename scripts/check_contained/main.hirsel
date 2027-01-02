@@ -1,5 +1,5 @@
 //! Offline, staged alongside an unchanged copy of the contained decoder.
-pub fn main(f: Foreign[opus_native.Opus], dir: Dir, out: Stdout) -> Result[(), String] waits {
+pub fn main(f: Foreign[opus_native.Opus], dir: Dir, out: Stdout) -> Result[(), String] {
     let mut packets: Bytes = list.new()
     let Ok(()) = std.file.read(dir, mut packets, "packets.bin") else {
         return Error("missing packets.bin")

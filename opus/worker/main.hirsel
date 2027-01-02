@@ -11,7 +11,7 @@ type Reader {
 
 // Compact only on refill. A read may contain a partial header or several
 // complete requests. Never grow the window on the strength of a length.
-fn ensure(input: Stdin, mut r: Reader, n: u64) -> Result[bool, Exit] waits {
+fn ensure(input: Stdin, mut r: Reader, n: u64) -> Result[bool, Exit] {
     if list.len(r.buf) - r.at >= n {
         return Ok(true)
     }
@@ -35,7 +35,7 @@ fn ensure(input: Stdin, mut r: Reader, n: u64) -> Result[bool, Exit] waits {
     Ok(true)
 }
 
-pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
+pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] {
     let mut r = Reader(buf: list.with_capacity(MAX_INPUT), at: 0)
     let mut reply: Bytes = list.with_capacity(8 + 4 * 11520)
     let mut pcm: List[f32] = list.with_capacity(11520)
