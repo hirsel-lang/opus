@@ -20,8 +20,8 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@2539bbe784d09a2adb3938eebacefaf711d8a0f7
     with:
-      seed: bootstrap-3da3a31e
-      seed-sha256: 38ce7ee2a841f5fd6c06a56ecbab89a44ad86c6f8722be8b5c1e13662b367252
+      seed: bootstrap-de549aea
+      seed-sha256: f5fd260944fcc4983cb5f7dc2e37b1dd50940adbcf2d210cf785aa9cec512a1c
       paths: |-
         .
         opus_dnn
@@ -66,8 +66,8 @@ jobs:
           persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-3da3a31e
-          sha256: 38ce7ee2a841f5fd6c06a56ecbab89a44ad86c6f8722be8b5c1e13662b367252
+          seed: bootstrap-de549aea
+          sha256: f5fd260944fcc4983cb5f7dc2e37b1dd50940adbcf2d210cf785aa9cec512a1c
       - name: Check native Hirsel framing, range decoder and vector runner
         working-directory: opus
         run: |
@@ -92,8 +92,8 @@ jobs:
           persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-3da3a31e
-          sha256: 1743c2989ddb2b383bf70d79d6f17dccc65b1fb7aef7f6ea4e8ca0a2ad828de0
+          seed: bootstrap-de549aea
+          sha256: 925ad67b5ad6972f713602b9874e130838dc3529d9592b389b976b939a67f8a9
       - name: Run the native Opus laws
         run: hirsel test . --all --locked --rerun -j 2 --test-timeout 300 --grant Foreign=hirsel.ai/opus_native@1/opus_native/Opus
       - name: Run the neural Opus laws
